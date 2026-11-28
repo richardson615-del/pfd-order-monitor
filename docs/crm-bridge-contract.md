@@ -1,6 +1,6 @@
 # CRM bridge contract
 
-Contract version: **2026-11-28.1** (ED3: `update_customer`). Versions are the
+Contract version: **2026-11-28.2** (AR1: order arrival; 2026-11-28.1 was ED3 `update_customer`). Versions are the
 date of the change plus a counter for that day. Before ED3 this file carried
 no version; every change is additive unless its section says otherwise, and
 a bridge older than a change answers its new action with 400
@@ -959,7 +959,55 @@ cancelled order, and `resend_app` with 409 `app_not_expected` when the
 restaurant is not on the tablet. Neither edits or cancels an order; there is
 no such endpoint.
 
-**Arrival** (2026-11-10, Matt: "we received order at 1130 but didnt send order in until 12"). Every order row now carries two fields. `reached_us_at` is the row's `created_at`: when the order reached the bridge, and so the earliest it could go to the kitchen. `arrival_minutes` is the whole minutes between `received_at` (when the customer placed it) and `reached_us_at`. The order detail also carries `arrival { placed_at, reached_us_at, via, webhook_at, minutes_late, late }`. `via` is `webhook` when Zuppler's first accepted webhook (`webhook_receipts`) landed within a minute of the row, `email` for any other Zuppler order, and `crm` for a phone or Uber Eats order. `late` means 10 minutes or more (`LATE_ARRIVAL_MINUTES`). Delivery to the kitchen happens at ingest, so a late `reached_us_at` means the order reached us late, not that we sent it late.
+### Order arrival (AR1, 2026-11-28; prs-crm QUEUE row 502)
+
+How and when each order reached the bridge, so a late order shows whose side
+to fix: Zuppler's webhook, Zuppler's email, or ours (Ticket #2901, order
+#7be85faf: placed 17:41, reached us 18:05). The bridge sends an order to the
+kitchen at ingest, so `reached_us_at` is also the earliest the kitchen could
+have it. Additive; no existing field changed. Rules: `lib/order-arrival.ts`.
+
+**List rows** (`GET /api/crm/orders`) carry:
+
+- `reached_us_at` - the row's `created_at` (when the bridge wrote it).
+- `arrival_minutes` - whole minutes from `received_at` to `reached_us_at`,
+  floored at 0. `null` for an email-path order (source `email`: its
+  `received_at` is our poll time, not when it was placed), a backfilled order
+  (`ingested_via` set), or a gap that isn't believable (more than 2 min
+  negative, or over 24 h).
+
+**Order detail** (`GET /api/crm/orders/:id`) carries `arrival`:
+
+```json
+{ "placed_at": "2026-11-28T17:41:23Z", "reached_us_at": "2026-11-28T18:05:20Z",
+  "via": "webhook", "webhook_at": "2026-11-28T18:05:19Z", "webhook_status": "created",
+  "email_at": null, "minutes_late": 23, "late": true }
+```
+
+- `placed_at` - `received_at` (for a Zuppler order, Zuppler's `createdAt`).
+  For a source `email` order: the placed time read from the email, else when
+  the email reached the inbox (AR2), else `received_at` with
+  `minutes_late: null`.
+- `via`:
+  - `webhook` - a Zuppler order whose `created` webhook receipt landed with
+    the row (within 60 s of `created_at`);
+  - `email` - any other Zuppler order (the Gmail poll recovered its uuid from
+    Zuppler's order email and loaded it from Zuppler's API, which also makes
+    a source `zuppler` row), and every source `email` order;
+  - `backfill` - `ingested_via` set;
+  - `crm` - `phone` / `test`;
+  - otherwise the source (`ezcater`, `ubereats`); the CRM prints any other
+    value as "from <via>".
+- `webhook_at` / `webhook_status` - the first `webhook_receipts` row for this
+  order (`order_uuid` = `external_id`, or `order_id` = `id`), any status, and
+  its status. A first status of `unmapped` / `not_found` / `ingest_error` /
+  `unauthorized` means the webhook came and we refused it. `null` = no webhook.
+- `email_at` - when the order email reached PFD's inbox (AR2), else `null`.
+- `minutes_late` - as `arrival_minutes`; `late` = `minutes_late >= 10`
+  (the CRM's `LATE_ARRIVAL_MINUTES`).
+
+The receipt lookup is the detail route's only extra read (one query for one
+order); the list never reads `webhook_receipts`.
 
 **`reopen`** (2026-11-10, Matt: "need way to uncomplete orders that are
 accidentally completed"): a `completed` order received in the last 24 hours

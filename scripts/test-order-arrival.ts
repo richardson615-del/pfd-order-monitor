@@ -109,13 +109,50 @@ t("list rows carry reached_us_at and arrival_minutes; null minutes for an email-
 });
 
 t("wiring: the list reads created_at and ingested_via; the detail reads receipts for one order only", () => {
-  assert.match(src("lib/crm-orders-data.ts"), /customer_total, created_at, ingested_via"/);
+  assert.match(src("lib/crm-orders-data.ts"), /customer_total, created_at, ingested_via, /);
   const detail = src("app/api/crm/orders/[id]/route.ts");
   assert.match(detail, /arrival: orderArrival\(row, receipts\)/);
   assert.match(detail, /from\("webhook_receipts"\)/);
   assert.doesNotMatch(src("app/api/crm/orders/route.ts"), /webhook_receipts/, "the list never reads receipts");
   assert.doesNotMatch(src("lib/order-arrival.ts"), /from "@supabase|supabase-server/, "the helper is pure");
   assert.match(src("docs/crm-bridge-contract.md"), /### Order arrival \(AR1/);
+});
+
+t("AR2: an email order uses the placed time it carries, else the inbox time; email_at is the inbox time", () => {
+  // internalDate 17:42, parsed placed 17:41, row written 17:50:01 (the poll) -> placed 17:41, 9 min.
+  const withPlaced = orderArrival({ source: "email", received_at: "2026-11-28T17:50:00Z", created_at: "2026-11-28T17:50:01Z", email_received_at: "2026-11-28T17:42:00Z", placed_at_source: "2026-11-28T17:41:00Z" });
+  assert.equal(withPlaced.placed_at, "2026-11-28T17:41:00Z");
+  assert.equal(withPlaced.email_at, "2026-11-28T17:42:00Z");
+  assert.equal(withPlaced.minutes_late, 9);
+  const inboxOnly = orderArrival({ source: "email", received_at: "2026-11-28T17:50:00Z", created_at: "2026-11-28T17:50:01Z", email_received_at: "2026-11-28T17:42:00Z" });
+  assert.equal(inboxOnly.placed_at, "2026-11-28T17:42:00Z");
+  assert.equal(inboxOnly.minutes_late, 8);
+  // A Zuppler order the email path recovered keeps Zuppler's placed time, and shows when the email came.
+  const zEmail = orderArrival({ source: "zuppler", received_at: "2026-11-28T17:41:23Z", created_at: "2026-11-28T18:05:20Z", email_received_at: "2026-11-28T18:04:10Z" }, []);
+  assert.equal(zEmail.via, "email");
+  assert.equal(zEmail.placed_at, "2026-11-28T17:41:23Z");
+  assert.equal(zEmail.email_at, "2026-11-28T18:04:10Z");
+  assert.equal(zEmail.minutes_late, 23);
+});
+
+t("AR2 wiring: migration 070 is additive; the poll passes the inbox time on both email paths; received_at untouched", () => {
+  const sql = src("db/migrations/070_order_arrival.sql");
+  assert.match(sql, /add column if not exists email_received_at timestamptz/);
+  assert.match(sql, /add column if not exists placed_at_source timestamptz/);
+  assert.match(sql, /create index if not exists webhook_receipts_order_uuid_idx on webhook_receipts \(order_uuid\)/);
+  const code = sql
+    .split("\n")
+    .filter((l) => !l.trim().startsWith("--") && !l.trim().startsWith("'"))
+    .join("\n");
+  assert.doesNotMatch(code, /\breceived_at\b|not null|drop /i, "never touches received_at; additive only");
+  assert.match(src("lib/expected-migrations.ts"), /070_order_arrival\.sql/);
+  const poll = src("app/api/gmail/poll/route.ts");
+  assert.match(poll, /ingestZupplerOrderByUuid\(zupplerUuid, \{ emailReceivedAt: internalDate \}\)/);
+  assert.match(poll, /emailReceivedAt: internalDate,/);
+  assert.match(src("lib/gmail.ts"), /res\.data\.internalDate/);
+  const canonical = src("lib/canonical.ts");
+  assert.match(canonical, /email_received_at: input\.emailReceivedAt/);
+  assert.match(src("lib/crm-orders-data.ts"), /email_received_at, placed_at_source"/);
 });
 
 console.log(`order arrival: ${passed} passed`);

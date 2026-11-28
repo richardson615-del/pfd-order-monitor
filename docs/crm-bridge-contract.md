@@ -1,6 +1,6 @@
 # CRM bridge contract
 
-Contract version: **2026-11-28.2** (AR1: order arrival; 2026-11-28.1 was ED3 `update_customer`). Versions are the
+Contract version: **2026-11-28.3** (AR2: email arrival times; 2026-11-28.2 was AR1 order arrival, 2026-11-28.1 ED3 `update_customer`). Versions are the
 date of the change plus a counter for that day. Before ED3 this file carried
 no version; every change is additive unless its section says otherwise, and
 a bridge older than a change answers its new action with 400
@@ -1008,6 +1008,18 @@ have it. Additive; no existing field changed. Rules: `lib/order-arrival.ts`.
 
 The receipt lookup is the detail route's only extra read (one query for one
 order); the list never reads `webhook_receipts`.
+
+**AR2 (2026-11-28, migration 070):** the Gmail poll now keeps the message's
+own arrival time (`internalDate`) as `orders.email_received_at` for the
+orders it creates - source `email`, and Zuppler orders it recovers from
+Zuppler's order email - so `arrival.email_at` says when the email reached
+PFD's inbox, separating Zuppler's send time from our 2-minute poll. A source
+`email` order's `placed_at` is then `placed_at_source` (the placed time read
+from the email, when it carries one; not read yet) else `email_received_at`,
+and its `minutes_late` / list `arrival_minutes` are no longer null.
+`received_at` is unchanged everywhere (tickets and the scoreboard read it).
+`webhook_receipts` gains indexes on `order_uuid` and `order_id` for the
+detail's lookup.
 
 **`reopen`** (2026-11-10, Matt: "need way to uncomplete orders that are
 accidentally completed"): a `completed` order received in the last 24 hours

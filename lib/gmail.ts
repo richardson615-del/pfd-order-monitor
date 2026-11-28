@@ -110,7 +110,11 @@ export async function getMessageContent(refreshToken: string, messageId: string)
 
   const html = extractHtmlPart(payload) || "";
 
-  return { subject, from, dateHeader, html, messageId };
+  // AR2: Gmail's own record of when the message reached the inbox (ms since epoch, as a string).
+  const internalMs = Number(res.data.internalDate);
+  const internalDate = Number.isFinite(internalMs) && internalMs > 0 ? new Date(internalMs).toISOString() : null;
+
+  return { subject, from, dateHeader, html, messageId, internalDate };
 }
 
 function extractHtmlPart(part: any): string | null {

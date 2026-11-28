@@ -70,4 +70,5 @@ export const EXPECTED_MIGRATIONS: readonly string[] = [
   "067_kiosk_device_secret.sql",
   "068_heartbeat_sound_ok.sql",
   "069_customer_details_update.sql",
+  "070_order_arrival.sql",
 ];

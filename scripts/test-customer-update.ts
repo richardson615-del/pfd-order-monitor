@@ -213,7 +213,9 @@ t("migration 069 adds the three columns, additive and nullable", () => {
 t("the contract documents update_customer and its version moved", () => {
   const contract = read("docs/crm-bridge-contract.md");
   assert.match(contract, /\*\*`update_customer`\*\*/);
-  assert.match(contract, /Contract version: \*\*2026-11-28\.1\*\*/);
+  // A later change moves the version on; ED3's own entry (.1) stays named.
+  assert.match(contract, /Contract version: \*\*2026-11-28\.\d+\*\*/);
+  assert.match(contract, /2026-11-28\.1[^\n]*update_customer/);
 });
 
 console.log(`customer update: ${passed} passed`);

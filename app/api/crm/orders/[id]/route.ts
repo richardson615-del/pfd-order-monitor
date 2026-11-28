@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { supabaseAdmin } from "@/lib/supabase-server";
 import { authorizeCrmWrite } from "@/lib/crm-auth";
 import { ORDER_DETAIL_SELECT, loadOrderContext } from "@/lib/crm-orders-data";
-import { appDelivery, orderTimeline, shapeOrderRow, type OrderRowInput } from "@/lib/crm-orders";
+import { appDelivery, orderArrival, orderTimeline, shapeOrderRow, type OrderRowInput } from "@/lib/crm-orders";
 import { UUID_RE } from "@/lib/restaurant-ref";
 import { zupplerLinkFor, zupplerListId, zupplerUrlTemplate } from "@/lib/zuppler-link";
 
@@ -35,6 +35,21 @@ export async function GET(req: NextRequest, { params }: { params: { id: string }
   const restaurant = ctx.restaurants.get(row.restaurant_id) ?? { id: row.restaurant_id, crm_restaurant_id: null, name: null };
   const list = shapeOrderRow(row, restaurant, jobs, now);
   const num = (v: unknown) => (v == null || v === "" ? null : Number.isFinite(Number(v)) ? Number(v) : null);
+  // AR1 (prs-crm QUEUE row 502): this order's webhook receipts, any status, so the CRM can tell "Zuppler sent it
+  // late" from "it came on time and we refused it". One query for one order, detail only (never the list).
+  // Best-effort: a failed read is "no webhook", never a failed detail.
+  let receipts: { received_at: string; status: string }[] = [];
+  {
+    const ors = [`order_id.eq.${row.id}`];
+    if (typeof row.external_id === "string" && UUID_RE.test(row.external_id)) ors.push(`order_uuid.eq.${row.external_id}`);
+    const { data: rec } = await supabaseAdmin()
+      .from("webhook_receipts")
+      .select("received_at, status")
+      .or(ors.join(","))
+      .order("received_at", { ascending: true })
+      .limit(20);
+    receipts = (rec as { received_at: string; status: string }[] | null) ?? [];
+  }
 
   return NextResponse.json({
     generated_at: new Date(now).toISOString(),
@@ -67,6 +82,7 @@ export async function GET(req: NextRequest, { params }: { params: { id: string }
         variance: num(row.money_variance),
       },
       timeline: orderTimeline(row, jobs),
+      arrival: orderArrival(row, receipts),
       print_jobs: jobs
         .filter((j) => (j.delivery ?? "epson") === "epson")
         .map((j) => ({

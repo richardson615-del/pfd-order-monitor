@@ -1,4 +1,5 @@
 import { localDayKey } from "./local-day";
+import { orderArrival } from "./order-arrival";
 import { isValidTimeZone } from "./clock";
 import { orderDestinations } from "./canonical";
 import { ageMs, isLate, isScheduled, isSettled, itemsLine } from "./order-display";
@@ -206,7 +207,14 @@ export interface OrderRowInput {
   customer_phone: string | null;
   items: { name: string; price: string | null; modifiers: string[] }[] | null;
   customer_total: number | string | null;
+  /** When the row was written: the moment the order reached us (2026-11-10 arrival). Optional for older callers. */
+  created_at?: string | null;
+  /** Non-null for a backfilled / replayed order (034): it has no arrival minutes. */
+  ingested_via?: string | null;
 }
+
+// AR1: the arrival rules live in lib/order-arrival.ts (pure, tested on their own).
+export { LATE_ARRIVAL_MINUTES, orderArrival, type OrderArrival } from "./order-arrival";
 
 export interface RestaurantRef {
   id: string;
@@ -269,6 +277,10 @@ export interface OrderListRow {
   /** The email leg's own record (ET5): null when no email job exists. */
   email: EmailSummary | null;
   flags: OrderFlags;
+  /** AR1: when it reached us (created_at), and whole minutes after it was placed. arrival_minutes is null for an
+   *  email-path order (its placed time is unknown until AR2), a backfilled one, or a gap that isn't believable. */
+  reached_us_at: string | null;
+  arrival_minutes: number | null;
 }
 
 const num = (v: unknown): number | null => (v == null || v === "" ? null : Number.isFinite(Number(v)) ? Number(v) : null);
@@ -326,6 +338,8 @@ export function shapeOrderRow(o: OrderRowInput, r: RestaurantRef, jobs: PrintJob
     // 057: the skip only applies where the email leg is in play at all.
     email: emailSummary(jobs, r.print_method === "email" ? emailSkipReason(r, o) : null),
     flags: orderFlags(o, prep, now),
+    reached_us_at: o.created_at ?? null,
+    arrival_minutes: orderArrival(o).minutes_late,
   };
 }
 

@@ -1015,7 +1015,8 @@ orders it creates - source `email`, and Zuppler orders it recovers from
 Zuppler's order email - so `arrival.email_at` says when the email reached
 PFD's inbox, separating Zuppler's send time from our 2-minute poll. A source
 `email` order's `placed_at` is then `placed_at_source` (the placed time read
-from the email, when it carries one; not read yet) else `email_received_at`,
+from the email - always null: Nick checked 2026-11-28, Zuppler's order email
+shows only the due time, never when it was placed) else `email_received_at`,
 and its `minutes_late` / list `arrival_minutes` are no longer null.
 `received_at` is unchanged everywhere (tickets and the scoreboard read it).
 `webhook_receipts` gains indexes on `order_uuid` and `order_id` for the

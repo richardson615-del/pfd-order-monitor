@@ -211,6 +211,9 @@ export interface OrderRowInput {
   created_at?: string | null;
   /** Non-null for a backfilled / replayed order (034): it has no arrival minutes. */
   ingested_via?: string | null;
+  /** AR2 (070): when the order email reached the inbox / what it says was placed. Email-path orders only. */
+  email_received_at?: string | null;
+  placed_at_source?: string | null;
 }
 
 // AR1: the arrival rules live in lib/order-arrival.ts (pure, tested on their own).

@@ -38,6 +38,10 @@ export interface CanonicalOrderInput {
    * time before the order existed.
    */
   receivedAt?: string | null;
+  /** AR2 (070): when the order email reached PFD's inbox (Gmail internalDate) - the Gmail poll only. Never replaces receivedAt. */
+  emailReceivedAt?: string | null;
+  /** AR2 (070): when the email itself says the order was placed, when it says. */
+  placedAtSource?: string | null;
   orderType?: "pickup" | "delivery" | null;
   dueTime?: string | null; // ISO timestamp
   customerName?: string | null;
@@ -386,6 +390,9 @@ export async function ingestOrder(
       raw_payload: input.rawPayload ?? null,
       // Only override the now() default when the source actually told us.
       ...(input.receivedAt ? { received_at: input.receivedAt } : {}),
+      // AR2: only the Gmail poll knows these; every other path leaves them null.
+      ...(input.emailReceivedAt ? { email_received_at: input.emailReceivedAt } : {}),
+      ...(input.placedAtSource ? { placed_at_source: input.placedAtSource } : {}),
       status: "new",
       kitchen_hold_until: hold.hold ? hold.releaseAt : null,
     })

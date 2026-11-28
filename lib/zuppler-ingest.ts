@@ -23,7 +23,9 @@ export interface ZupplerIngestResult {
  * learning the same order_uuid, never two different pipelines.
  */
 export async function ingestZupplerOrderByUuid(
-  orderUuid: string
+  orderUuid: string,
+  /** AR2: the Gmail poll passes when Zuppler's order email reached the inbox. The webhook passes nothing. */
+  opts: { emailReceivedAt?: string | null } = {}
 ): Promise<ZupplerIngestResult> {
   let mapped;
   try {
@@ -119,6 +121,7 @@ export async function ingestZupplerOrderByUuid(
     restaurantId: restaurant.id,
     ...mapped.canonical,
     ticketRestaurantName: mapped.canonical.ticketRestaurantName ?? restaurant.name,
+    emailReceivedAt: opts.emailReceivedAt ?? null,
     notes: moneyProblem
       ? [`** CHECK TOTALS: ${moneyProblem} **`, mapped.canonical.notes]
           .filter(Boolean)

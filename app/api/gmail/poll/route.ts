@@ -119,7 +119,7 @@ export async function GET(req: NextRequest) {
           continue;
         }
 
-        const { subject, html } = await getMessageContent(
+        const { subject, html, internalDate } = await getMessageContent(
           inbox.gmail_refresh_token,
           messageId
         );
@@ -136,7 +136,7 @@ export async function GET(req: NextRequest) {
         if (html && isZupplerOrderEmail(subject, html)) {
           const zupplerUuid = await extractZupplerOrderUuid(html);
           if (zupplerUuid) {
-            const z = await ingestZupplerOrderByUuid(zupplerUuid);
+            const z = await ingestZupplerOrderByUuid(zupplerUuid, { emailReceivedAt: internalDate });
             if (z.status === "created") {
               created++;
             } else if (z.status === "unmapped") {
@@ -193,6 +193,8 @@ export async function GET(req: NextRequest) {
           externalId: messageId,
           restaurantId: inbox.restaurant_id,
           inboxId: inbox.id,
+          // AR2: when the email reached the inbox; received_at stays the poll time (tickets read it).
+          emailReceivedAt: internalDate,
           orderNumber,
           ticketRestaurantName: parsed.ticketRestaurantName,
           orderType: parsed.orderType,

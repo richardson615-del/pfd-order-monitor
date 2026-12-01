@@ -1,0 +1,137 @@
+# Claude Code instruction package — Workstream ZA: Zuppler orders by API (pull), webhook and email as backups
+
+Date: 2026-12-01 · Written by Claude (chat) for Nick · Repo: `pfd-order-monitor` (bridge) first, then a small `prs-crm` follow-on
+Nick, 2026-12-01: "build an API into Zuppler so we can receive the order through that instead of a webhook … we want a very robust integration with Zuppler."
+
+Repo rules (`README.md`, `docs/crm-bridge-contract.md`) win over this brief. On a conflict, stop and say so. If the code **ZA** is already used in `docs/briefs/`, take the next unused two-letter code and say which one you used.
+
+**Supersedes:** MO1 + MO2 (bridge QUEUE rows 15–16, brief `2026-10-04-missed-order-sweep.md`). They fold into ZA2 + ZA4 here, and those rows close as "superseded by ZA". It also replaces ZD1 and the ZD2 catch-up sweep in the project brief `claude/briefs/2026-11-23-zuppler-dsp-order-feed.md`. ZD0, ZD3 and ZD4 still apply.
+
+---
+
+## 0. What "robust" means here (acceptance for the whole workstream)
+
+1. **Never miss.** Every paid Zuppler order for a mapped restaurant reaches `orders`, even if the webhook never fires, the Order Workflow changes, or the bridge was down for an hour.
+2. **Never double.** The same order arriving by API, webhook and email is one row, one ticket (dedupe is already `(source, external_id)`).
+3. **Fast.** An order lands within about 60 s of being paid. Today the bridge hears about it only after Shipday accepts. That is the 24-minute lateness on #7be85faf, and delivery orders are held until `order_time − 2h`.
+4. **Cancels and edits** are picked up by the API, not only by webhook or email.
+5. **Self-watching.** A broken token, a stalled poller, or an order found only by a backup path raises a CRM ticket the same hour.
+6. **Three independent paths, permanently:** API poll (primary), webhook (fast backup), Order Updated / receipt email (last resort). Nothing is removed.
+
+## 1. Ground truth
+
+FACT (code, `1aef900`)
+- Every Zuppler path ends in `ingestZupplerOrderByUuid(uuid)` (`lib/zuppler-ingest.ts`). Callers are the webhook (`app/api/ingest/zuppler/route.ts`), the Gmail poll (`/api/gmail/poll`, every 2 min in `vercel.json`), and recovery in the monitor cron (`lib/zuppler-recover.ts`, `app/api/monitor/check/route.ts`). The function handles create, update and cancel. Dedupe is the unique `(source, external_id)` index with `external_id` = Zuppler order uuid (`db/migrations/002_multi_source_print.sql`, `lib/canonical.ts`).
+- `LoadOrder` (`lib/zuppler-mapper.ts` `fetchZupplerOrder`) calls `https://orders-api5.zuppler.com/graphql` with **no auth** and works.
+- Arrival tracking exists (AR1/AR2, migration 070): `arrival.via` = webhook | email | backfill | …
+- `lib/advance-order.ts` / `lib/advance-hold.ts` already decide when a scheduled order prints. An order that lands early is safe.
+
+FACT (`docs/reports/2026-10-zuppler-search-probe.md`, PR #104)
+- `POST https://orders-api5.zuppler.com/v6/search` exists. Jerry named it on 2026-09-30, sample body in the MO brief §1. It answers **401 "Unauthorized"** with no credential. The bridge holds **no Zuppler API credential**: `ZUPPLER_WEBHOOK_SECRET` is the token Zuppler sends *us*. U1–U5 (auth, response shape, states, timezone, limits) are still open.
+
+FACT (project research `2026-11-28-order-arrival-sweep.md`, Chef, view-only)
+- Order Workflow "Premium Food Delivery" (7256): `placed → hold` when paid; `hold → Order_received` at `order_time − 2h`; `NotifyChannel create order → /api/ingest/zuppler` sits in the `delivery` state, so it fires only after Shipday accepts. Nick's Chef login is view-only, so we can't move it.
+
+FACT (`claude/PROVIDERS-zuppler.md` §4, zuppler-ruby, March 2023)
+- Orders API v4: `orders-api.zuppler.com/v4/orders/{uuid}` with `Authorization: Bearer`. Actions: `confirm`, `cancel`, `miss`, `prepare`, `picup` [sic], `delivery`. Never verified live.
+
+ASSUMPTION (to prove in ZA0)
+- `customer-service.zuppler.com` is a signed-in single-page app that lists orders (Nick's saved list `5cc7eab5…`). It most likely calls an orders-api5 search with a user bearer token. If so, the same kind of token, from a Zuppler user the bridge signs in as, authorizes `/v6/search` for PFD's restaurants with no Zuppler ask.
+
+UNKNOWN (ZA0 answers these, never guess)
+- U1 auth header and token type for `/v6/search`. U1b how that token is obtained and refreshed (login endpoint, lifetime from the JWT `exp` claim, refresh token yes/no).
+- U2 response shape and paging. U3 which states mean "paid, the restaurant should make this". U4 timezone of `order_at`. U5 ids per `any_of`, rate limit and 429 behaviour.
+- U6 whether orders-api5 GraphQL has an order list/search query or mutations (introspection; never checked for mutations).
+- U7 whether the token also works for Orders API v4 actions (status write-back, ZA6).
+
+---
+
+## 2. Packages (bridge unless noted; one PR each; branch → tests + typecheck + build → PR → CI green → `gh pr merge --auto --squash`)
+
+### ZA0 — Credential + API probe (Nick's PC, read-only; docs + script PR only)
+This chat workspace can't reach zuppler.com and isn't allowed to read the portal's code. Claude Code on Nick's PC can.
+1. **Nick STOP (2 min):** sign into `https://customer-service.zuppler.com` in Chrome on the main PC and open the saved order list.
+2. In that tab (Claude in Chrome network panel, or DevTools → Network if Nick prefers), record for the call that loads the order list: host + path, method, **header names**, auth scheme (`Bearer`, `api-token`, cookie), and the request body's shape. Do the same for the sign-in / token request (path, grant type, whether a refresh token comes back). Record the token's `exp` minus `iat` (lifetime) by decoding the JWT payload locally. **Never write a token, cookie, password or customer data into any file, log or PR.**
+3. Put the token in `.env.local` as `ZUPPLER_SEARCH_TOKEN` (local only), then run the existing `node scripts/probe-zuppler-search.mjs`. Extend it if needed: Bearer, raw `Authorization` and `api-token` variants, 2–3 known restaurant ids (e.g. 29908, 29924), last 24 h plus the next 48 h (scheduled orders). Fill U2–U5 in the report. Compare the count against the bridge for the same window if `.env.local` has bridge Supabase vars.
+4. GraphQL introspection on orders-api5 (no auth, then with the token): every Query and Mutation field name + args. **No mutation calls.** → U6.
+5. U7: `GET orders-api.zuppler.com/v4/orders/{known uuid}` with the token. Status code only.
+6. Write `docs/reports/2026-12-zuppler-api-probe.md` with a capability → endpoint → auth → works yes/no table, then pick **one path**:
+   - **A. User-session token works for search** → ZA1 builds token sign-in + refresh with a dedicated Zuppler user (see Nick decision 1).
+   - **B. A GraphQL list/search query works with no auth** → ZA1 skips the auth manager.
+   - **C. Neither** → STOP. Put one line at the top of the report: "Zuppler must issue a partner API token for orders-api5 /v6/search scoped to PFD's restaurants." Do not contact Zuppler (Nick, 2026-11-23). Then do ZA4's webhook-only parts (alarms on the existing paths) and stop.
+
+Acceptance: the report exists, U1–U7 are answered or explicitly open, and a path is named.
+
+### ZA1 — Zuppler API client behind the provider interface (after ZA0 path A or B)
+- `lib/zuppler-api/` with:
+  - `auth.ts` (path A only): signs in as the bridge's Zuppler user (env `ZUPPLER_API_USER`, `ZUPPLER_API_PASSWORD`, names only). It caches the access token **encrypted at rest** in a new table `zuppler_api_tokens` (one row; `expires_at`, `refreshed_at`, `last_error`). It refreshes at 80% of lifetime, behind a single-flight lock so parallel crons never sign in twice. On a 401 it refreshes once, then fails. It never returns, logs or prints a token.
+  - `search.ts`: `searchOrders({ restaurantIds, from, to, page })` typed from ZA0's real shape. It batches ids to the U5 limit, follows every page, uses a 10 s timeout per call, and backs off with jitter on 429/5xx (max 3 tries). On any GraphQL `errors`, non-200, or schema surprise it **fails closed**: the run is marked failed and nothing is ingested from a partial read.
+  - `index.ts`: one `ZupplerOrderSource` interface (`search`, `load` = existing `fetchZupplerOrder`) so a future official token swaps in without touching callers.
+- Migration `071_zuppler_api.sql` (next number; check the folder first): `zuppler_api_tokens`, `zuppler_poll_runs` (started/finished, window, restaurants, hits, ingested, cancelled, updated, errors, mode, duration_ms), `orders.first_seen_via text` (api | webhook | email | sweep | backfill, set once on insert, never overwritten). Add the new columns to `lib/schema-check.ts` per README §13. Apply with the README §13 process.
+- Tests: token refresh timing, single-flight, 401 → refresh once → fail, redaction (no token in any thrown error or log line), paging to the last page, id batching, fail-closed on partial pages, timeout/backoff classifier.
+
+### ZA2 — Order poller: the primary path (after ZA1)
+- Cron `/api/zuppler/poll`, every minute in `vercel.json` (same auth pattern as the existing crons). Inside one invocation, run up to **3 sweeps about 20 s apart**, stopping early if the function nears `maxDuration`. That gives roughly 20 s latency without a sub-minute cron.
+- A Postgres advisory lock (or a lease row) ensures only one poller runs at a time. An overlapping invocation exits at once and logs "skipped: running".
+- **Restaurant set:** exactly the mapped ones (`restaurant_zuppler_ids` + legacy `restaurants.zuppler_restaurant_id`, as the MO0 report notes).
+- **Windows:**
+  - *Live:* from the last successful run's high-water mark minus a **10-min overlap** to now. No gaps after downtime: if the last success is older, the window starts there, capped at 24 h.
+  - *Reconcile:* every 15 min, all of today plus the next 7 days by due time, to catch scheduled orders, late state changes and anything the live window skipped.
+- **For each hit:**
+  - Unknown uuid in a "paid" state (U3) → `ingestZupplerOrderByUuid(uuid)` with `first_seen_via='api'`.
+  - Known uuid whose state turned cancelled, or whose `updated_at` / total changed → the same function. It already does cancel and UPDATED. Never print twice: rely on its existing guards and add a test.
+  - Unpaid / pending / failed-payment → skip and count.
+  - Unmapped restaurant can't happen (the set is mapped). If the response carries one anyway, record it as UNMATCHED (200, metric, no alert).
+- Scheduled orders are ingested at once. The existing advance hold decides when the kitchen prints, and the tablet lists them as Scheduled.
+- **Mode** lives in the bridge DB settings (not Vercel env, so Claude Code can flip it): `zuppler_poll_mode` = off | shadow | live, **default shadow**.
+  - *Shadow:* search and compare only, ingest nothing. Each order is recorded "would ingest at T", and the report shows how many minutes earlier than the webhook/email it would have landed.
+  - *Live:* ingest.
+- `arrival.via` gains `"api"` (contract section "Order arrival", additive). Bump the contract version.
+- Tests: window math across downtime, overlap dedupe, reconcile picks up a scheduled order, cancel after print → no new ticket, edit → one UPDATED, lock prevents two pollers, mode gate (shadow writes nothing to `orders`).
+- **Acceptance:** 48 h of shadow with **0 orders the webhook/email had that the poller lacked**, and a median "earlier by" figure in the report. Then Claude Code sets live. ZA2's PR body states the shadow numbers.
+
+### ZA3 — Keep the webhook and email as backups (small PR, with or after ZA2)
+- No route removed. The webhook and Gmail poll keep calling the same function. Dedupe makes the second arrival a no-op, and `first_seen_via` records who won.
+- Webhook receipts for orders the poller already had are recorded as `duplicate` (already supported). Make sure the webhook still answers 200 fast in that case (no extra Zuppler call when the row exists and the state is unchanged).
+
+### ZA4 — Self-monitoring (bridge issues → CRM tickets through the existing issues feed)
+| Issue key | Fires when | Severity |
+|---|---|---|
+| `zuppler_api_auth_failing` | token sign-in or refresh failed on 3 runs in a row | critical — "Zuppler API login broken; orders falling back to webhook/email" |
+| `zuppler_poll_stale` | no successful poll for 5 min while mode = live | critical |
+| `order_missed_by_api:<uuid>` | an order first seen by webhook or email that the poller should have had (paid, mapped, inside a past window) | high, one per order — a poller bug |
+| `zuppler_channel_silent:<restaurant>` | (old MO2) restaurant with ≥ 20 Zuppler orders in 28 days: the API shows orders but the webhook delivered none over a rolling 2 h | medium, once a day |
+| `zuppler_search_shape_changed` | fail-closed tripped on a schema surprise | critical |
+- `/api/health` adds `zuppler_api: { mode, last_success_at, lag_seconds, token_expires_in_s (number only) }`. Booleans and numbers only.
+- Contract: add these keys and the health block.
+
+### ZA5 — Edits by API (after ZA2 is live)
+- The reconcile pass already re-reads changed orders. Make it the main edit path. The 11-17 "Order Updated" email path stays as a backup and never builds a second re-read.
+
+### ZA6 — Status write-back to Zuppler (only if ZA0 U7 = works; separate PR; off by default)
+- Board/tablet events → v4 actions (`confirm` on accept, `prepare`, `picup` on driver pickup, `delivery` on drop-off), behind the provider interface, flag `zuppler_writeback_mode` off | pilot | live, pilot restaurant **Willie Mae's**. Idempotent per (order, action). Never `cancel` or `miss` automatically.
+
+### ZA7 — CRM follow-on (prs-crm, after ZA2's contract bump merges; one PR)
+- The arrival line prints "by Zuppler API" for `via = "api"`. The `/admin/integrations` Zuppler tile shows mode, last poll, lag, today's orders by first path (API / webhook / email), and open ZA4 tickets. Daily brief line: "Zuppler API: N orders, M caught only by backup". Page and API share one access predicate. No new role.
+
+---
+
+## 3. Nick decisions (bold = default Claude Code takes unattended)
+1. Which Zuppler login the bridge uses (path A): **a separate Zuppler user just for the bridge, never Nick's own login.** Nick creates it (account creation is his), e.g. under order@pfdworks.com, with the same restaurant visibility as his customer-service login. He sets `ZUPPLER_API_USER` / `ZUPPLER_API_PASSWORD` in Vercel (premiumorders team).
+2. If no self-serve auth exists (path C): **don't contact Zuppler (Nick, 2026-11-23). STOP with the one-line ask in the report.**
+3. Poll speed: **every minute, 3 sweeps per run (~20 s).**
+4. Shadow → live: **Claude Code flips live after 48 h clean shadow** and reports the numbers.
+5. Status write-back (ZA6): **build only if U7 works; pilot Willie Mae's; off until Nick says go.**
+
+## 4. Nick STOP list
+| Step | Why |
+|---|---|
+| Sign into customer-service.zuppler.com in Chrome on the main PC (ZA0 step 1) | Claude doesn't enter passwords |
+| Create the bridge's Zuppler user + set its two Vercel env vars (path A) | account creation + premiumorders env vars are Nick's |
+
+## 5. Risks (say them in the ZA0 report if they apply)
+- A user-session token is not a published partner API. Zuppler can change it without notice. ZA1's single interface, fail-closed checks and the permanent webhook/email backups exist for exactly that.
+- Polling load: keep the minimum calls (batched ids, one live and one reconcile query per cycle). Back off hard on 429.
+
+## 6. Delivery rules
+PR-only, auto-merge on green CI. Never push main, never `vercel --prod`, never print `.env*` values or tokens. Migrations sequential and applied per README §13. No card data. One Claude Code session per clone. Run order: **ZA0 → ZA1 → ZA2 (shadow) → ZA3 + ZA4 → ZA2 live → ZA5 → ZA7 (prs-crm) → ZA6 optional.**

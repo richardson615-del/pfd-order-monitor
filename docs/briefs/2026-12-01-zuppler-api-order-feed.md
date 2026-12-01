@@ -1,4 +1,4 @@
-# Claude Code instruction package — Workstream ZA: Zuppler orders by API (pull), webhook and email as backups
+# Claude Code instruction package — Workstream ZA: Zuppler orders by push AND pull (pull built first), email as last resort
 
 Date: 2026-12-01 · Written by Claude (chat) for Nick · Repo: `pfd-order-monitor` (bridge) first, then a small `prs-crm` follow-on
 Nick, 2026-12-01: "build an API into Zuppler so we can receive the order through that instead of a webhook … we want a very robust integration with Zuppler."
@@ -16,7 +16,7 @@ Repo rules (`README.md`, `docs/crm-bridge-contract.md`) win over this brief. On 
 3. **Fast.** An order lands within about 60 s of being paid. Today the bridge hears about it only after Shipday accepts. That is the 24-minute lateness on #7be85faf, and delivery orders are held until `order_time − 2h`.
 4. **Cancels and edits** are picked up by the API, not only by webhook or email.
 5. **Self-watching.** A broken token, a stalled poller, or an order found only by a backup path raises a CRM ticket the same hour.
-6. **Three independent paths, permanently:** API poll (primary), webhook (fast backup), Order Updated / receipt email (last resort). Nothing is removed.
+6. **End goal is push AND pull (Nick, 2026-12-01), both first-class:** push (Zuppler sends us the order the moment it exists) and pull (we poll `/v6/search`). Whichever lands first wins and dedupe makes the other a no-op. The receipt email stays as a last resort. Nothing is removed. Pull is built first (ZA1–ZA5) because it needs nothing from Zuppler; push is hardened and moved earlier in ZA8.
 
 ## 1. Ground truth
 
@@ -35,8 +35,10 @@ FACT (project research `2026-11-28-order-arrival-sweep.md`, Chef, view-only)
 FACT (`claude/PROVIDERS-zuppler.md` §4, zuppler-ruby, March 2023)
 - Orders API v4: `orders-api.zuppler.com/v4/orders/{uuid}` with `Authorization: Bearer`. Actions: `confirm`, `cancel`, `miss`, `prepare`, `picup` [sic], `delivery`. Never verified live.
 
-ASSUMPTION (to prove in ZA0)
-- `customer-service.zuppler.com` is a signed-in single-page app that lists orders (Nick's saved list `5cc7eab5…`). It most likely calls an orders-api5 search with a user bearer token. If so, the same kind of token, from a Zuppler user the bridge signs in as, authorizes `/v6/search` for PFD's restaurants with no Zuppler ask.
+FACT (Claude in Chrome, Browser 1 = Nick's main PC, 2026-12-01 11:30 CT, read-only)
+- `customer-service.zuppler.com` is already signed in there (greets "PFD"; shows a "Live orders: Premium Food Delivery RDS" queue and saved lists).
+- Loading its home page and the saved list "all orders for the day" calls **`POST https://orders-api5.zuppler.com/v6/search` → 200**, plus `restaurants-api5.zuppler.com/graphql` → 200. The list showed today's PFD orders across restaurants, with state chips **ACCEPTED, CONFIRMED, CANCELLED**.
+- So the endpoint that refused the bridge (401) answers Zuppler's own portal for the PFD login. **Path A is confirmed in principle.** What is still missing is *how* the portal authenticates: header name, token type, where it comes from, lifetime. The Chrome network reader shows URL/method/status only, and reading the portal's code from chat was blocked.
 
 UNKNOWN (ZA0 answers these, never guess)
 - U1 auth header and token type for `/v6/search`. U1b how that token is obtained and refreshed (login endpoint, lifetime from the JWT `exp` claim, refresh token yes/no).
@@ -50,7 +52,7 @@ UNKNOWN (ZA0 answers these, never guess)
 
 ### ZA0 — Credential + API probe (Nick's PC, read-only; docs + script PR only)
 This chat workspace can't reach zuppler.com and isn't allowed to read the portal's code. Claude Code on Nick's PC can.
-1. **Nick STOP (2 min):** sign into `https://customer-service.zuppler.com` in Chrome on the main PC and open the saved order list.
+1. Already done: Chrome on the main PC (Claude in Chrome "Browser 1", Chrome 158) is signed into `https://customer-service.zuppler.com` as PFD. If the session has expired, Nick signs in again (STOP). Open the saved list "all orders for the day".
 2. In that tab (Claude in Chrome network panel, or DevTools → Network if Nick prefers), record for the call that loads the order list: host + path, method, **header names**, auth scheme (`Bearer`, `api-token`, cookie), and the request body's shape. Do the same for the sign-in / token request (path, grant type, whether a refresh token comes back). Record the token's `exp` minus `iat` (lifetime) by decoding the JWT payload locally. **Never write a token, cookie, password or customer data into any file, log or PR.**
 3. Put the token in `.env.local` as `ZUPPLER_SEARCH_TOKEN` (local only), then run the existing `node scripts/probe-zuppler-search.mjs`. Extend it if needed: Bearer, raw `Authorization` and `api-token` variants, 2–3 known restaurant ids (e.g. 29908, 29924), last 24 h plus the next 48 h (scheduled orders). Fill U2–U5 in the report. Compare the count against the bridge for the same window if `.env.local` has bridge Supabase vars.
 4. GraphQL introspection on orders-api5 (no auth, then with the token): every Query and Mutation field name + args. **No mutation calls.** → U6.
@@ -116,17 +118,27 @@ Acceptance: the report exists, U1–U7 are answered or explicitly open, and a pa
 
 ---
 
+### ZA8 — Push, first-class (after ZA4; bridge)
+Today's push is the Order Workflow `NotifyChannel` webhook. It works, but it fires late (only after Shipday accepts) and only on create/cancel. Make it a first-class path next to pull:
+1. **Receiver hardening** (`app/api/ingest/zuppler/route.ts`), per `claude/ARCHITECTURE.md` §2.4: verify → persist the raw receipt → answer 2xx immediately → process asynchronously (queue table + worker cron, or `waitUntil`). No Zuppler call inside the request. Idempotent on order uuid, so a push and a pull of the same order are one row.
+2. **Push vs pull scoreboard:** per order, `first_seen_via` plus the gap between push and pull arrival. A daily brief line ("push first N%, pull first M%, median gap") and a ZA4 alarm when push stops for a restaurant while pull still sees its orders (`zuppler_push_silent:<restaurant>`, replaces `zuppler_channel_silent`).
+3. **Earlier push (needs Order Workflow edit access, Nick decision 6):** write the exact workflow change into `docs/reference/zuppler-order-workflow.md`: `NotifyChannel create order` → the bridge in `hold` (on payment) instead of `delivery`; add `NotifyChannel` on edits if the workflow supports an update event. Nick's Chef login is view-only today, so this step is a spec only until access exists.
+4. **Push in the other direction:** status back to Zuppler is ZA6 (v4 actions, gated on a pilot write).
+5. **Push for other RDSes:** being selectable as a delivery provider in Chef is ZD3 in the 2026-11-23 project brief. Unchanged.
+Tests: receiver answers 2xx with no outbound call (mock fetch asserts zero calls); async worker ingests once; push+pull same uuid → one row, `first_seen_via` set once; silence alarm fires once a day.
+
 ## 3. Nick decisions (bold = default Claude Code takes unattended)
 1. Which Zuppler login the bridge uses (path A): **a separate Zuppler user just for the bridge, never Nick's own login.** Nick creates it (account creation is his), e.g. under order@pfdworks.com, with the same restaurant visibility as his customer-service login. He sets `ZUPPLER_API_USER` / `ZUPPLER_API_PASSWORD` in Vercel (premiumorders team).
 2. If no self-serve auth exists (path C): **don't contact Zuppler (Nick, 2026-11-23). STOP with the one-line ask in the report.**
 3. Poll speed: **every minute, 3 sweeps per run (~20 s).**
 4. Shadow → live: **Claude Code flips live after 48 h clean shadow** and reports the numbers.
 5. Status write-back (ZA6): **build only if U7 works; pilot Willie Mae's; off until Nick says go.**
+6. Earlier push (ZA8 step 3) needs someone who can edit Order Workflow 7256 ("Premium Food Delivery"): **write the spec, build everything else, and list it under "waiting on Nick". Do not contact Zuppler (Nick, 2026-11-23).**
 
 ## 4. Nick STOP list
 | Step | Why |
 |---|---|
-| Sign into customer-service.zuppler.com in Chrome on the main PC (ZA0 step 1) | Claude doesn't enter passwords |
+| Only if the customer-service.zuppler.com session in Browser 1 has expired: sign in again (ZA0 step 1) | Claude doesn't enter passwords |
 | Create the bridge's Zuppler user + set its two Vercel env vars (path A) | account creation + premiumorders env vars are Nick's |
 
 ## 5. Risks (say them in the ZA0 report if they apply)
@@ -134,4 +146,11 @@ Acceptance: the report exists, U1–U7 are answered or explicitly open, and a pa
 - Polling load: keep the minimum calls (batched ids, one live and one reconcile query per cycle). Back off hard on 429.
 
 ## 6. Delivery rules
-PR-only, auto-merge on green CI. Never push main, never `vercel --prod`, never print `.env*` values or tokens. Migrations sequential and applied per README §13. No card data. One Claude Code session per clone. Run order: **ZA0 → ZA1 → ZA2 (shadow) → ZA3 + ZA4 → ZA2 live → ZA5 → ZA7 (prs-crm) → ZA6 optional.**
+PR-only, auto-merge on green CI. Never push main, never `vercel --prod`, never print `.env*` values or tokens. Migrations sequential and applied per README §13. No card data. One Claude Code session per clone. Run order: **ZA0 → ZA1 → ZA2 (shadow) → ZA3 + ZA4 → ZA2 live → ZA5 → ZA8 (push) → ZA7 (prs-crm) → ZA6 optional.**
+
+## 7. Run mode: unattended (Nick, 2026-12-01: "we are stopping too much, make sure it gets building")
+- Work ZA1 → ZA2 + ZA3 (shadow) → ZA4 → ZA5 → ZA8 (push) back to back in one session, one PR each, auto-merge on. **Never stop to ask "shall I start the next one?"**
+- Every decision uses the bold defaults in §3. Anything that needs Nick (the bridge's Zuppler user, the Vercel env vars, a live check, the 48 h shadow window) goes in the PR body and the QUEUE row as "waiting on Nick: …". Then move straight on to the next package; don't wait.
+- Build and test against mocks and recorded shapes from `docs/reports/2026-12-zuppler-api-probe.md` when live credentials aren't there yet.
+- Stop only if: CI fails twice on the same PR after a real fix attempt, a repo rule conflicts with the brief, or the next step can't be undone and could reasonably go either way. Then say exactly what's needed and move to any other open ZA work.
+- One summary to Nick at the end, not one per package.

@@ -11,6 +11,7 @@ import {
 import { ingestOrder } from "@/lib/canonical";
 import { extractZupplerOrderUuid, isZupplerOrderEmail } from "@/lib/zuppler-email";
 import { ingestZupplerOrderByUuid } from "@/lib/zuppler-ingest";
+import { pollerAlreadyReread } from "@/lib/zuppler-poll-store";
 
 import { recordCronRun, checkMonitorAlive } from "@/lib/cron-liveness";
 import { composeSmsAlert, sendSms, sendWebhook } from "@/lib/alerts";
@@ -136,6 +137,13 @@ export async function GET(req: NextRequest) {
         if (html && isZupplerOrderEmail(subject, html)) {
           const zupplerUuid = await extractZupplerOrderUuid(html);
           if (zupplerUuid) {
+            // ZA5: edits come by API now. An "Order Updated" email the live
+            // poller has already re-read past is a backup with nothing to add -
+            // never a second re-read of the same order.
+            if (/order updated/i.test(subject) && (await pollerAlreadyReread(zupplerUuid, internalDate))) {
+              note("zuppler_update_already_reread");
+              continue;
+            }
             const z = await ingestZupplerOrderByUuid(zupplerUuid, { emailReceivedAt: internalDate, firstSeenVia: "email" });
             if (z.status === "created") {
               created++;

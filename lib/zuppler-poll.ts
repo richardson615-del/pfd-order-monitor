@@ -38,6 +38,15 @@ export const SWEEP_GAP_MS = 20_000;
 /** Don't start another sweep past this point of the 60 s function. */
 export const RUN_BUDGET_MS = 40_000;
 export const LEASE_MS = 75_000;
+/**
+ * ZA5: the reconcile re-reads known open orders, because a search hit has no
+ * updated_at and an edit that keeps the total (address, time, notes, items
+ * swapped at the same price) is otherwise invisible. Bounded per reconcile;
+ * each order at most once per reconcile interval; only orders due from 2 h
+ * ago onwards (an edit to a finished order changes nothing in the kitchen).
+ */
+export const REREAD_MAX_PER_RECONCILE = 25;
+export const REREAD_FROM_MS = 2 * 3600_000;
 
 /**
  * "Paid - the restaurant should make this." ZA0 saw only `confirmed` (130 of
@@ -75,7 +84,8 @@ export type HitAction =
   | "skip_unpaid"
   | "skip_unknown_state"
   | "skip_cancelled_unknown"
-  | "unmatched";
+  | "unmatched"
+  | "reread";
 
 export interface ExistingOrder {
   id: string;
@@ -97,6 +107,23 @@ export interface SeenRow {
   last_action: string | null;
   last_action_at: string | null;
   mode_first_seen: string | null;
+}
+
+/**
+ * ZA5: should the reconcile re-read this known order? Pure. Only a paid,
+ * not-cancelled order we already have, due from 2 h ago on, not re-read (or
+ * otherwise acted on) within the last reconcile interval.
+ */
+export function rereadDue(
+  hit: Pick<ZupplerSearchHit, "state" | "orderAt">,
+  existing: ExistingOrder | null,
+  prev: Pick<SeenRow, "last_action_at"> | null,
+  now: number
+): boolean {
+  if (!existing || existing.cancelled || !PAID_STATES.has(hit.state)) return false;
+  if (Date.parse(hit.orderAt) < now - REREAD_FROM_MS) return false;
+  const last = prev?.last_action_at ? Date.parse(prev.last_action_at) : NaN;
+  return !Number.isFinite(last) || now - last >= RECONCILE_EVERY_MS;
 }
 
 /** What the poller should do with one hit. Pure. */
@@ -233,10 +260,22 @@ async function sweep(deps: PollDeps, mode: PollMode, kind: SweepKind, window: { 
   const nowIso = new Date(now()).toISOString();
   const rows: SeenRow[] = [];
   const unknown = new Set<string>();
+  // ZA5: soonest-due first, so the cap never starves the orders the kitchen is about to make.
+  if (kind === "reconcile") hits = [...hits].sort((a, b) => Date.parse(a.orderAt) - Date.parse(b.orderAt));
+  let rereads = 0;
 
   for (const h of hits) {
     const prev = seen.get(h.uuid) ?? null;
-    const action = classifyHit(h, { mapped: mappedSet.has(h.restaurantId), existing: existing.get(h.uuid) ?? null, prevSeen: prev });
+    let action = classifyHit(h, { mapped: mappedSet.has(h.restaurantId), existing: existing.get(h.uuid) ?? null, prevSeen: prev });
+    if (
+      kind === "reconcile" &&
+      action === "skip_known" &&
+      rereads < REREAD_MAX_PER_RECONCILE &&
+      rereadDue(h, existing.get(h.uuid) ?? null, prev, now())
+    ) {
+      action = "reread";
+      rereads++;
+    }
     summary.actions[action] = (summary.actions[action] ?? 0) + 1;
     if (action === "unmatched") continue; // recorded as a count only (200, metric, no alert)
     if (action === "skip_unknown_state") unknown.add(h.state);
@@ -244,7 +283,7 @@ async function sweep(deps: PollDeps, mode: PollMode, kind: SweepKind, window: { 
     let lastAction = prev?.last_action ?? null;
     let lastActionAt = prev?.last_action_at ?? null;
     let wouldIngestAt = prev?.would_ingest_at ?? null;
-    const acts = action === "ingest" || action === "update" || action === "cancel";
+    const acts = action === "ingest" || action === "update" || action === "cancel" || action === "reread";
     if (acts && mode === "shadow") {
       if (action === "ingest") wouldIngestAt ??= nowIso;
       run.skipped++;

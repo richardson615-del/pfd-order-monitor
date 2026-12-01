@@ -97,3 +97,28 @@ export function supabasePollStore(admin: any = supabaseAdmin()): PollStore {
     },
   };
 }
+
+/**
+ * ZA5: true when the poller is live and has already re-read (or ingested,
+ * updated, cancelled) this order at or after `sinceIso` - so an "Order
+ * Updated" email that arrived before that re-read has nothing left to add and
+ * must not trigger a second one. Any doubt -> false (the email re-reads).
+ */
+export function pollerActedSince(seen: { last_action: string | null; last_action_at: string | null } | null, mode: PollMode, sinceIso: string | null): boolean {
+  if (mode !== "live" || !seen?.last_action || !seen.last_action_at || !sinceIso) return false;
+  if (!/^(reread|update|ingest|cancel):/.test(seen.last_action) || /:error$/.test(seen.last_action)) return false;
+  const acted = Date.parse(seen.last_action_at);
+  const since = Date.parse(sinceIso);
+  return Number.isFinite(acted) && Number.isFinite(since) && acted >= since;
+}
+
+export async function pollerAlreadyReread(orderUuid: string, sinceIso: string | null, admin: any = supabaseAdmin()): Promise<boolean> {
+  try {
+    const mode = await readPollMode(admin);
+    if (mode !== "live") return false;
+    const { data } = await admin.from("zuppler_poll_seen").select("last_action, last_action_at").eq("order_uuid", orderUuid.toLowerCase()).maybeSingle();
+    return pollerActedSince(data ?? null, mode, sinceIso);
+  } catch {
+    return false;
+  }
+}

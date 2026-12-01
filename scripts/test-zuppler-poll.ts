@@ -196,11 +196,11 @@ t("shadow writes nothing to orders: ingest never called, would_ingest_at recorde
 });
 
 t("live: new paid order ingested with first_seen_via 'api'; a known one is not re-ingested", async () => {
-  const { s, store } = memStore({ mode: "live", existing: [[U(2), { id: "r2", cancelled: false }]] });
+  const { s, store } = memStore({ mode: "live", existing: [[U(2), { id: "r2", cancelled: false }]], lastReconcile: T0 - M }); // reconcile not due: live sweep only (ZA5 re-reads are tested in test-zuppler-edits)
   const { source } = fakeSource(() => [hit(1), hit(2)]);
   const ing = fakeIngest(undefined, s.existing);
   await runPoll({ store, source, ingest: ing.ingest, now: () => T0 }, once);
-  assert.deepEqual(ing.calls, [{ uuid: U(1), via: "api" }], "live sweep ingests it; the reconcile in the same run sees the row");
+  assert.deepEqual(ing.calls, [{ uuid: U(1), via: "api" }], "the live sweep ingests only the new one");
   assert.equal(s.runs.find((r) => r.kind === "live")!.ingested, 1);
   assert.equal(s.seen.get(U(1))!.last_action, "ingest:created");
 });
@@ -216,7 +216,7 @@ t("live: cancel after print goes through the same ingest (its guards print nothi
 });
 
 t("live: an edit (total change) -> exactly one UPDATED re-read", async () => {
-  const { s, store } = memStore({ mode: "live", existing: [[U(4), { id: "r4", cancelled: false }]] });
+  const { s, store } = memStore({ mode: "live", existing: [[U(4), { id: "r4", cancelled: false }]], lastReconcile: T0 }); // live sweeps only
   let total = 4200;
   const { source } = fakeSource(() => [hit(4, { total })]);
   const ing = fakeIngest(() => "updated");

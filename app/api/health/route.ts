@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { supabaseAdmin } from "@/lib/supabase-server";
 import { checkSchema } from "@/lib/schema-check";
+import { collectZupplerApiHealth, zupplerApiHealthBlock } from "@/lib/zuppler-health";
 
 export const dynamic = "force-dynamic";
 
@@ -61,6 +62,13 @@ export async function GET() {
     .map(([name]) => name);
 
   const body: Record<string, unknown> = { ok: failing.length === 0, checks };
+
+  // ZA4: the Zuppler API poller at a glance. Informational - never one of the
+  // 503 checks (webhook and email still deliver when it is down; the monitor
+  // raises its own issues). Mode, booleans, numbers and one timestamp only.
+  if (database) {
+    body.zuppler_api = zupplerApiHealthBlock(await collectZupplerApiHealth(), new Date());
+  }
 
   if (failing.length > 0) {
     body.failing = failing;

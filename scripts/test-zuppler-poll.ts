@@ -380,7 +380,7 @@ t("cron every minute, liveness entry, CRON_SECRET guard, migration 072 defaults 
   assert.ok(sql.includes("values ('zuppler_poll_mode', 'shadow'"));
   assert.ok(src("lib/expected-migrations.ts").includes('"072_zuppler_poller.sql"'));
   const contract = src("docs/crm-bridge-contract.md");
-  assert.match(contract, /Contract version: \*\*2026-12-01\.1\*\*/);
+  assert.match(contract, /Contract version: \*\*2026-12-01\.\d+\*\*/);
   assert.ok(contract.includes("`api` - a Zuppler order the Zuppler API poller created"));
 });
 

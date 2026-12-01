@@ -1,6 +1,6 @@
 # CRM bridge contract
 
-Contract version: **2026-12-01.1** (ZA2: `arrival.via = "api"`, Zuppler API poller; 2026-11-28.3 was AR2 email arrival times, 2026-11-28.2 AR1 order arrival, 2026-11-28.1 ED3 `update_customer`). Versions are the
+Contract version: **2026-12-01.2** (ZA4: Zuppler API issue keys + `/api/health` `zuppler_api`; 2026-12-01.1 was ZA2 `arrival.via = "api"`, Zuppler API poller; 2026-11-28.3 was AR2 email arrival times, 2026-11-28.2 AR1 order arrival, 2026-11-28.1 ED3 `update_customer`). Versions are the
 date of the change plus a counter for that day. Before ED3 this file carried
 no version; every change is additive unless its section says otherwise, and
 a bridge older than a change answers its new action with 400
@@ -349,6 +349,33 @@ to the roster's — so the ticket can show last heartbeat, shell version,
 `alert_state` and which unit (`device_ref`) without a second call. Both
 are `null` on a fleet-wide issue (webhook, cron), never on a restaurant
 one.
+**Zuppler API issues (ZA4, 2026-12-01; additive).** The Zuppler API poller
+(ZA2) watches itself through this same feed. Fleet-wide ones carry
+`restaurant_id: null`:
+
+- `zuppler_api_auth_failing` (critical): the bridge's Zuppler sign-in or
+  token refresh failed 3 runs in a row; "Zuppler API login broken; orders
+  falling back to webhook/email".
+- `zuppler_poll_stale` (critical): the poller is `live` and no search has
+  succeeded for 5 minutes.
+- `zuppler_search_shape_changed` (critical): the newest search failed closed
+  on a response shape the bridge doesn't recognise; nothing was ingested from
+  it.
+- `order_missed_by_api:<uuid>` (warning, on the order's restaurant): the
+  webhook or email created this Zuppler order and a successful full reconcile
+  ran after it without ever seeing it. The order itself is fine; the poller
+  has a gap. At most 10 at a time.
+- `zuppler_push_silent:<restaurant id>` (warning, on that restaurant):
+  Zuppler's API showed at least 2 of the restaurant's orders 45 min-2 h ago,
+  and Zuppler's webhook delivered none of them. Only restaurants with 20 or
+  more Zuppler orders in 28 days. (The brief's `zuppler_channel_silent`,
+  renamed by ZA8.)
+
+`GET /api/health` also carries `zuppler_api`:
+`{ mode, configured, last_success_at, lag_seconds, token_expires_in_s }`
+(`null` when the database can't be read). It is informational and never
+one of the 503 `checks`.
+
 Ticket issues — `job_stuck:<job id>` (queued, claimed **or held** past ten
 minutes) and `job_failed:<job id>` — carry an **`order`** object since
 2026-09-16: `{ id, order_number, received_at, age_minutes, customer_name,

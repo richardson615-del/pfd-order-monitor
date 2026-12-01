@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { authorizeCrmWrite } from "@/lib/crm-auth";
 import { collectScoreRows, readPushMode, scoreboard } from "@/lib/zuppler-push";
 import { readPollMode } from "@/lib/zuppler-poll-store";
+import { recentAutoEvents } from "@/lib/zuppler-auto-promote";
 
 export const dynamic = "force-dynamic";
 
@@ -19,7 +20,7 @@ export async function GET(req: NextRequest) {
   const raw = Number(new URL(req.url).searchParams.get("hours") ?? 24);
   const hours = Number.isFinite(raw) ? Math.min(168, Math.max(1, Math.round(raw))) : 24;
   try {
-    const [rows, pollMode, pushMode] = await Promise.all([collectScoreRows(hours), readPollMode(), readPushMode()]);
+    const [rows, pollMode, pushMode, auto] = await Promise.all([collectScoreRows(hours), readPollMode(), readPushMode(), recentAutoEvents()]);
     const s = scoreboard(rows, hours);
     return NextResponse.json({
       checked_at: new Date().toISOString(),
@@ -33,6 +34,8 @@ export async function GET(req: NextRequest) {
       both_seen: s.bothSeen,
       median_gap_s: s.medianGapS,
       line: s.line,
+      // ZA9: automatic mode changes in the last 24 h, newest first, ready for the Daily brief.
+      auto_lines: auto.map((e) => e.detail),
     });
   } catch (e) {
     return NextResponse.json({ error: e instanceof Error ? e.message : "scoreboard failed" }, { status: 500 });

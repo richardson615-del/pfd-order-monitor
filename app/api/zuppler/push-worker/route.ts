@@ -4,6 +4,7 @@ import { supabaseAdmin } from "@/lib/supabase-server";
 import { recordCronRun } from "@/lib/cron-liveness";
 import { ingestZupplerOrderByUuid } from "@/lib/zuppler-ingest";
 import { runPushWorker, supabasePushStore } from "@/lib/zuppler-push";
+import { autoPromotePush, recordWorkerRun, safely, supabaseAutoStore } from "@/lib/zuppler-auto-promote";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
@@ -38,5 +39,8 @@ export async function GET(req: NextRequest) {
     ok: summary.failed === 0,
     detail: `${summary.drains} drain(s): ${summary.claimed} claimed, ${summary.done} done, ${summary.retried} retry, ${summary.failed} failed`,
   });
-  return NextResponse.json({ ok: summary.failed === 0, ...summary });
+  // ZA9: count this run, then sync -> async once healthy (or back to sync if the queue sticks).
+  await recordWorkerRun(summary.failed === 0);
+  const autoPromote = await safely("push", () => autoPromotePush(supabaseAutoStore()));
+  return NextResponse.json({ ok: summary.failed === 0, ...summary, auto_promote: { action: autoPromote.action, reason: (autoPromote as any).reason ?? null } });
 }

@@ -25,6 +25,7 @@ import { supabaseAdmin } from "./supabase-server";
 import type { PollMode } from "./zuppler-poll";
 import { readPollMode } from "./zuppler-poll-store";
 import { PUSH_QUEUE_STUCK_MINUTES } from "./zuppler-push";
+import { recentAutoEvents } from "./zuppler-auto-promote";
 
 export const AUTH_FAILURE_RUNS = 3;
 export const POLL_STALE_MINUTES = 5;
@@ -50,6 +51,8 @@ export interface ZupplerApiHealth {
   lastFailure: { at: string; error: string } | null;
   missed: { uuid: string; restaurant_id: string | null; restaurant_name: string | null; created_at: string; via: string }[];
   pushSilent: { restaurant_id: string; restaurant_name: string | null; api_orders: number }[];
+  /** ZA9: latest automatic mode change / verdict per kind in the last 24 h. */
+  autoEvents?: { kind: string; at: string; detail: string }[];
   /** ZA8: async webhook queue. Optional; absent raises nothing. */
   pushQueue?: { pending: number; oldestAt: string | null; failed24h: number } | null;
 }
@@ -71,6 +74,21 @@ export function zupplerApiIssues(z: ZupplerApiHealth | null | undefined, now: Da
       detail: `${z.pushQueue.pending} webhook deliver${z.pushQueue.pending === 1 ? "y has" : "ies have"} been queued, the oldest for ${Math.floor(qMins)} min, and the push worker hasn't ingested them. The API poller and the order email still deliver. Check cron_runs (zuppler_push_worker) and zuppler_push_queue; set bridge_settings.zuppler_push_mode back to 'sync' to ingest in the request again.`,
       restaurant_id: null,
     });
+  }
+  // ZA9: automatic mode changes, each an issue for 24 h so a person sees it
+  // (the feed has critical/warning only; these are notices, so warning).
+  const AUTO_TITLES: Record<string, string> = {
+    poll_live: "Zuppler API poller went live automatically",
+    push_async: "Zuppler webhook switched to async automatically",
+    push_rollback: "Zuppler webhook switched back to sync automatically",
+  };
+  for (const e of z.autoEvents ?? []) {
+    if (e.kind === "poll_not_clean") {
+      if (z.mode !== "shadow") continue;
+      out.push({ key: "zuppler_shadow_not_clean", severity: "warning", title: "Zuppler API shadow test not clean; poller stays in shadow", detail: e.detail, restaurant_id: null });
+    } else if (AUTO_TITLES[e.kind]) {
+      out.push({ key: `zuppler_auto_${e.kind}`, severity: "warning", title: AUTO_TITLES[e.kind], detail: `${e.detail} (at ${e.at}; set by auto-za9; zuppler_auto_promote = 'off' disables ZA9)`, restaurant_id: null });
+    }
   }
   if (z.mode === "off") return out;
 
@@ -169,6 +187,7 @@ export async function collectZupplerApiHealth(admin: any = supabaseAdmin(), now:
       pushSilent: [],
     };
     z.pushQueue = await collectPushQueue(admin, now).catch(() => null);
+    z.autoEvents = await recentAutoEvents(admin, now.getTime()).catch(() => []);
     if (mode === "off" || !lastReconcileOkAt) return z;
 
     const nowMs = now.getTime();

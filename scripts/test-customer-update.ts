@@ -214,7 +214,7 @@ t("the contract documents update_customer and its version moved", () => {
   const contract = read("docs/crm-bridge-contract.md");
   assert.match(contract, /\*\*`update_customer`\*\*/);
   // A later change moves the version on; ED3's own entry (.1) stays named.
-  assert.match(contract, /Contract version: \*\*2026-11-28\.\d+\*\*/);
+  assert.match(contract, /Contract version: \*\*\d{4}-\d{2}-\d{2}\.\d+\*\*/);
   assert.match(contract, /2026-11-28\.1[^\n]*update_customer/);
 });
 

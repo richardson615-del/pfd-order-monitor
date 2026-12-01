@@ -214,6 +214,8 @@ export interface OrderRowInput {
   /** AR2 (070): when the order email reached the inbox / what it says was placed. Email-path orders only. */
   email_received_at?: string | null;
   placed_at_source?: string | null;
+  /** ZA1 (071): the path that created the row (api | webhook | email | sweep | backfill). */
+  first_seen_via?: string | null;
 }
 
 // AR1: the arrival rules live in lib/order-arrival.ts (pure, tested on their own).

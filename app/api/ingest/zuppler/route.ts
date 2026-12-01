@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { constantTimeEquals } from "@/lib/crm-auth";
 import { ingestZupplerOrderByUuid } from "@/lib/zuppler-ingest";
+import { webhookFastDuplicate } from "@/lib/zuppler-webhook-fastpath";
 import { recordWebhookReceipt, fingerprint } from "@/lib/webhook-receipts";
 import { extractOrderUuid, orderUuidFromRawBody, zupplerWebhookDecision } from "@/lib/zuppler-webhook-auth";
 
@@ -114,9 +115,24 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "no order_uuid in payload" }, { status: 422 });
   }
 
-  const result = await ingestZupplerOrderByUuid(orderUuid, { firstSeenVia: "webhook" });
   // An unsigned call's receipts say so, so the Devices page can tell them apart.
   const receipt = { orderUuid, rawBody, userAgent, ...(unsigned ? { detail: "unsigned: no token; order fetched from Zuppler's API (ZUPPLER_ACCEPT_UNSIGNED)" } : {}) };
+
+  // ZA3: the API poller (live) already has this order and saw it paid in the
+  // last minute, and this body isn't a cancel - answer 200 now, no Zuppler
+  // call. Narrow on purpose; see lib/zuppler-webhook-fastpath.ts.
+  if (!unsigned) {
+    const knownId = await webhookFastDuplicate(orderUuid, rawBody);
+    if (knownId) {
+      await recordWebhookReceipt({
+        ...receipt, status: "duplicate", httpStatus: 200, orderId: knownId,
+        detail: "already ingested by the Zuppler API poller; no Zuppler call",
+      });
+      return NextResponse.json({ ok: true, status: "duplicate", orderId: knownId });
+    }
+  }
+
+  const result = await ingestZupplerOrderByUuid(orderUuid, { firstSeenVia: "webhook" });
 
   switch (result.status) {
     case "error":

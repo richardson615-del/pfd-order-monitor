@@ -42,6 +42,8 @@ export interface ArrivalInput {
   email_received_at?: string | null;
   /** AR2 (070): the placed time read from the email itself, when the email carries one. */
   placed_at_source?: string | null;
+  /** ZA2 (071): the path that created the row. "api" = the Zuppler API poller won the race. */
+  first_seen_via?: string | null;
 }
 
 export interface WebhookReceiptLite {
@@ -52,7 +54,7 @@ export interface WebhookReceiptLite {
 export interface OrderArrival {
   placed_at: string;
   reached_us_at: string | null;
-  /** webhook | email | backfill | crm | ezcater | ubereats, or the source itself. */
+  /** api | webhook | email | backfill | crm | ezcater | ubereats, or the source itself. */
   via: string;
   /** The first webhook receipt for this order, any status; null when none came. */
   webhook_at: string | null;
@@ -78,6 +80,8 @@ export function arrivalMinutes(placedAt: string | null | undefined, reachedAt: s
 
 function viaOf(o: ArrivalInput, receipts: readonly WebhookReceiptLite[]): string {
   if (o.ingested_via) return "backfill";
+  // ZA2: the poller records itself as it creates the row - no timing inference needed.
+  if (o.source === "zuppler" && o.first_seen_via === "api") return "api";
   switch (o.source) {
     case "zuppler": {
       const reached = ms(o.created_at);

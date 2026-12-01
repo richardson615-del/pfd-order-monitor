@@ -127,11 +127,23 @@ Today's push is the Order Workflow `NotifyChannel` webhook. It works, but it fir
 5. **Push for other RDSes:** being selectable as a delivery provider in Chef is ZD3 in the 2026-11-23 project brief. Unchanged.
 Tests: receiver answers 2xx with no outbound call (mock fetch asserts zero calls); async worker ingests once; push+pull same uuid → one row, `first_seen_via` set once; silence alarm fires once a day.
 
+### ZA9 — Auto-promote: shadow → live and sync → async without anyone touching the database (Nick, 2026-12-01 13:58: "you go do that")
+Nobody who works the queue can reach the production bridge database (Nick's PC has no `.env.production.local`; the chat side can't sign into Supabase). So the bridge promotes itself, in code, behind an off switch.
+1. **Pull, shadow → live** (`lib/zuppler-poll.ts`, after a successful run while `zuppler_poll_mode = 'shadow'`):
+   - Settings in `bridge_settings` (seed in a migration, next number): `zuppler_auto_promote` = `'on'` (`'off'` disables all of ZA9), `zuppler_shadow_hours` = `'2'` (Nick's 2-hour test).
+   - Shadow start = the earliest **ok** `zuppler_poll_runs` row with `mode = 'shadow'` since the poller became configured (today's first successful run was ~19:29–19:31 UTC on 2026-12-01).
+   - Once `now − start ≥ zuppler_shadow_hours`, compute the acceptance with the **same pure function the report uses** (`shadowComparison`; factor the DB reads out of `scripts/zuppler-shadow-report.ts` into `lib/` so script and cron share one path) over orders created since the start.
+   - **Clean** (orders > 0 and missed by API = 0): set `zuppler_poll_mode = 'live'`, `updated_by = 'auto-za9'`, then raise one info-level issue / Daily brief line: "Zuppler API poller went live automatically: N orders, 0 missed, median earlier by X min." **No orders yet:** keep waiting and re-check every run. **Not clean:** stay in shadow, raise `zuppler_shadow_not_clean` once (warning) with up to 8 short uuids, and re-check hourly over a sliding window of the same length.
+2. **Push, sync → async** (in the push-worker cron): if `zuppler_push_mode = 'sync'`, auto-promote is on, `cron_runs` shows `zuppler_push_worker` healthy for the last 30 min (≥ 10 ok runs, none failed), and `zuppler_push_queue` has 0 pending: set `'async'`, `updated_by = 'auto-za9'`, info issue. If ZA4's push-queue alarm then fires, set it back to `'sync'` automatically and raise a warning.
+3. **Safety:** every automatic change is one row update that writes `updated_by='auto-za9'` and leaves a trail in `zuppler_poll_runs` / issues. Promotion happens at most once per mode change. Nothing is ever demoted from live by ZA9 except the push rollback in step 2.
+4. **Tests:** before the window ends → no change; window passed and clean → live, once; window passed and not clean → stays shadow, one issue; no orders → waits; auto-promote off → nothing; push healthy → async; push alarm → back to sync; the report script and cron give the same numbers for the same data.
+5. **Urgent:** the 2-hour window ends ~21:30 UTC 2026-12-01. Ship this as one PR with auto-merge so it's deployed before then. If it isn't, it promotes on its first run after deploy.
+
 ## 3. Nick decisions (bold = default Claude Code takes unattended)
 1. Which Zuppler login the bridge uses (path A): **DECIDED 2026-12-01 (Nick): the existing PFD customer-service login, saved as `ZUPPLER_API_USER` / `ZUPPLER_API_PASSWORD` in Vercel production at 13:23 CT.** Changing that login's password breaks the poller until Vercel is updated (ZA4 raises `zuppler_api_auth_failing`). Original default was Nick creates it (account creation is his), e.g. under order@pfdworks.com, with the same restaurant visibility as his customer-service login. He sets `ZUPPLER_API_USER` / `ZUPPLER_API_PASSWORD` in Vercel (premiumorders team).
 2. If no self-serve auth exists (path C): **don't contact Zuppler (Nick, 2026-11-23). STOP with the one-line ask in the report.**
 3. Poll speed: **every minute, 3 sweeps per run (~20 s).**
-4. Shadow → live: **DECIDED 2026-12-01 (Nick): a 2-hour shadow test instead of 48 h.** Live once the 2 h report shows 0 orders missed by the API. Original default was 48 h clean shadow.
+4. Shadow → live: **DECIDED 2026-12-01 (Nick): a 2-hour shadow test instead of 48 h, and the bridge promotes itself (ZA9) because nobody can reach the production DB.** Live once the 2 h report shows 0 orders missed by the API. Original default was 48 h clean shadow.
 5. Status write-back (ZA6): **build only if U7 works; pilot Willie Mae's; off until Nick says go.**
 6. Earlier push (ZA8 step 3) needs someone who can edit Order Workflow 7256 ("Premium Food Delivery"): **write the spec, build everything else, and list it under "waiting on Nick". Do not contact Zuppler (Nick, 2026-11-23).**
 

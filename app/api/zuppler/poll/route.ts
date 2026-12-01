@@ -6,6 +6,7 @@ import { zupplerApiSource } from "@/lib/zuppler-api";
 import { ingestZupplerOrderByUuid } from "@/lib/zuppler-ingest";
 import { runPoll } from "@/lib/zuppler-poll";
 import { supabasePollStore } from "@/lib/zuppler-poll-store";
+import { autoPromotePoll, safely, supabaseAutoStore } from "@/lib/zuppler-auto-promote";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
@@ -45,10 +46,18 @@ export async function GET(req: NextRequest) {
     : `${summary.mode}: ${summary.sweeps.length} sweep(s), ${failed} failed, ${summary.sweeps.reduce((n, s) => n + s.hits, 0)} hit(s) in ${Date.now() - started} ms`;
   await recordCronRun(supabaseAdmin(), "zuppler_poll", { ok: failed === 0, detail });
 
+  // ZA9: after a successful shadow run, promote to live once the clean
+  // shadow window has passed. Never fails the poll.
+  const autoPromote =
+    !summary.skipped && summary.mode === "shadow" && summary.sweeps.some((s) => s.ok)
+      ? await safely("poll", () => autoPromotePoll(supabaseAutoStore()))
+      : null;
+
   return NextResponse.json({
     ok: failed === 0,
     mode: summary.mode,
     skipped: summary.skipped ?? null,
+    auto_promote: autoPromote ? { action: autoPromote.action, reason: (autoPromote as any).reason ?? null } : null,
     sweeps: summary.sweeps.map((s) => ({ kind: s.kind, ok: s.ok, error: s.error, hits: s.hits, actions: s.actions, unknown_states: s.unknownStates, ingest: s.ingestResults })),
   });
 }

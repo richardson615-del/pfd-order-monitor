@@ -14,7 +14,7 @@
  */
 import { config } from "dotenv";
 import { createClient } from "@supabase/supabase-js";
-import { shadowComparison, type ShadowOrder } from "../lib/zuppler-poll";
+import { collectShadowReport } from "../lib/zuppler-shadow";
 
 const argv = process.argv.slice(2);
 config({ path: argv.includes("--production") ? ".env.production.local" : ".env.local" });
@@ -29,22 +29,8 @@ async function main() {
   const db = createClient(url, key, { auth: { persistSession: false } });
   const since = new Date(Date.now() - hours * 3600_000).toISOString();
 
-  const { data: orders, error } = await db
-    .from("orders")
-    .select("external_id, created_at, first_seen_via")
-    .eq("source", "zuppler")
-    .gte("created_at", since)
-    .is("ingested_via", null)
-    .limit(5000);
-  if (error) throw new Error(error.message);
-  const uuids = (orders ?? []).map((o) => String(o.external_id).toLowerCase());
-  const seen = new Map<string, { first_seen_at: string; would_ingest_at: string | null }>();
-  for (let k = 0; k < uuids.length; k += 200) {
-    const { data } = await db.from("zuppler_poll_seen").select("order_uuid, first_seen_at, would_ingest_at").in("order_uuid", uuids.slice(k, k + 200));
-    for (const r of data ?? []) seen.set(r.order_uuid, r);
-  }
-  const rows: ShadowOrder[] = (orders ?? []).map((o) => ({ ...o, external_id: String(o.external_id).toLowerCase() }));
-  const rep = shadowComparison(rows, seen);
+  // Same path as the ZA9 auto-promote cron (lib/zuppler-shadow.ts).
+  const { rows, report: rep } = await collectShadowReport(db, since);
 
   const { data: runs } = await db.from("zuppler_poll_runs").select("kind, mode, ok, error").gte("started_at", since).limit(20000);
   const failed = (runs ?? []).filter((r) => r.ok === false);

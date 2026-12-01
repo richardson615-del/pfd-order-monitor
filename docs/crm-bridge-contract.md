@@ -1,6 +1,6 @@
 # CRM bridge contract
 
-Contract version: **2026-12-01.3** (ZA8: Zuppler push queue + `GET /api/crm/zuppler-scoreboard` + `zuppler_push_queue_stuck`; 2026-12-01.2 was ZA4: Zuppler API issue keys + `/api/health` `zuppler_api`; 2026-12-01.1 was ZA2 `arrival.via = "api"`, Zuppler API poller; 2026-11-28.3 was AR2 email arrival times, 2026-11-28.2 AR1 order arrival, 2026-11-28.1 ED3 `update_customer`). Versions are the
+Contract version: **2026-12-01.4** (ZA9: auto-promote issues + scoreboard `auto_lines`; 2026-12-01.3 was ZA8: Zuppler push queue + `GET /api/crm/zuppler-scoreboard` + `zuppler_push_queue_stuck`; 2026-12-01.2 was ZA4: Zuppler API issue keys + `/api/health` `zuppler_api`; 2026-12-01.1 was ZA2 `arrival.via = "api"`, Zuppler API poller; 2026-11-28.3 was AR2 email arrival times, 2026-11-28.2 AR1 order arrival, 2026-11-28.1 ED3 `update_customer`). Versions are the
 date of the change plus a counter for that day. Before ED3 this file carried
 no version; every change is additive unless its section says otherwise, and
 a bridge older than a change answers its new action with 400
@@ -375,6 +375,15 @@ one.
   receiver queued (async push mode) has waited more than 3 minutes for the
   push worker.
 
+- ZA9 auto-promote (warning, fleet-wide, each for 24 h after the change):
+  `zuppler_auto_poll_live` (the poller went shadow → live by itself after
+  the clean shadow window), `zuppler_auto_push_async` (webhook sync →
+  async), `zuppler_auto_push_rollback` (back to sync because the push queue
+  stuck), and `zuppler_shadow_not_clean` (shadow missed orders the
+  webhook/email had, up to 8 short uuids; the poller stays in shadow and
+  re-checks hourly; only while still in shadow). `bridge_settings
+  .zuppler_auto_promote = 'off'` turns ZA9 off.
+
 **Push vs pull scoreboard (ZA8, 2026-12-01; additive).**
 `GET /api/crm/zuppler-scoreboard[?hours=24]` (CRM key, `hours` clamped to
 1–168) returns `{ checked_at, hours, poll_mode, push_mode, orders,
@@ -386,6 +395,9 @@ counts cover every Zuppler order created in the window:
 - `median_gap_s` = the median of push − pull seconds over orders both saw;
   positive means pull was earlier.
 
+Since ZA9 it also carries `auto_lines[]`: the automatic mode changes of the
+last 24 h, newest first, one sentence each (e.g. "Zuppler API poller went
+live automatically: 14 orders, 0 missed, median earlier by 11.5 min.").
 `line` is ready for the Daily brief, e.g. "Zuppler push vs pull (24 h): 120
 orders - push first 12%, pull first 85%, email/other 3%; median gap 14 min
 (pull earlier)." Counts only, never a customer.

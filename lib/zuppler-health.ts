@@ -10,6 +10,7 @@
  *   zuppler_search_shape_changed    critical  the latest sweep failed closed on a shape surprise
  *   order_missed_by_api:<uuid>      warning   webhook/email created it; a successful
  *                                             reconcile ran after and never saw it
+ *   zuppler_push_queue_stuck        critical  ZA8: a queued webhook delivery waited > 3 min
  *   zuppler_push_silent:<restaurant> warning  the API shows its orders, the webhook
  *                                             delivered none of them (2 h); restaurants
  *                                             with >= 20 Zuppler orders in 28 days.
@@ -23,6 +24,7 @@ import type { HealthIssue } from "./health";
 import { supabaseAdmin } from "./supabase-server";
 import type { PollMode } from "./zuppler-poll";
 import { readPollMode } from "./zuppler-poll-store";
+import { PUSH_QUEUE_STUCK_MINUTES } from "./zuppler-push";
 
 export const AUTH_FAILURE_RUNS = 3;
 export const POLL_STALE_MINUTES = 5;
@@ -48,14 +50,29 @@ export interface ZupplerApiHealth {
   lastFailure: { at: string; error: string } | null;
   missed: { uuid: string; restaurant_id: string | null; restaurant_name: string | null; created_at: string; via: string }[];
   pushSilent: { restaurant_id: string; restaurant_name: string | null; api_orders: number }[];
+  /** ZA8: async webhook queue. Optional; absent raises nothing. */
+  pushQueue?: { pending: number; oldestAt: string | null; failed24h: number } | null;
 }
 
 const minutesSince = (iso: string | null, now: Date) => (iso ? (now.getTime() - Date.parse(iso)) / 60_000 : null);
 
 /** ZA4 issues from a collected ZupplerApiHealth. Pure. */
 export function zupplerApiIssues(z: ZupplerApiHealth | null | undefined, now: Date): HealthIssue[] {
-  if (!z || z.mode === "off") return [];
+  if (!z) return [];
   const out: HealthIssue[] = [];
+
+  // ZA8: the push queue is independent of the poll mode.
+  const qMins = minutesSince(z.pushQueue?.oldestAt ?? null, now);
+  if (z.pushQueue && qMins !== null && qMins >= PUSH_QUEUE_STUCK_MINUTES) {
+    out.push({
+      key: "zuppler_push_queue_stuck",
+      severity: "critical",
+      title: "Zuppler webhook orders waiting in the push queue",
+      detail: `${z.pushQueue.pending} webhook deliver${z.pushQueue.pending === 1 ? "y has" : "ies have"} been queued, the oldest for ${Math.floor(qMins)} min, and the push worker hasn't ingested them. The API poller and the order email still deliver. Check cron_runs (zuppler_push_worker) and zuppler_push_queue; set bridge_settings.zuppler_push_mode back to 'sync' to ingest in the request again.`,
+      restaurant_id: null,
+    });
+  }
+  if (z.mode === "off") return out;
 
   if (z.authFailures >= AUTH_FAILURE_RUNS) {
     out.push({
@@ -151,6 +168,7 @@ export async function collectZupplerApiHealth(admin: any = supabaseAdmin(), now:
       missed: [],
       pushSilent: [],
     };
+    z.pushQueue = await collectPushQueue(admin, now).catch(() => null);
     if (mode === "off" || !lastReconcileOkAt) return z;
 
     const nowMs = now.getTime();
@@ -231,4 +249,14 @@ async function collectPushSilent(admin: any, nowMs: number): Promise<ZupplerApiH
     if ((count ?? 0) >= PUSH_SILENT_VOLUME_28D) out.push({ restaurant_id: rid, restaurant_name: names.get(rid) ?? null, api_orders: c.api });
   }
   return out;
+}
+
+async function collectPushQueue(admin: any, now: Date): Promise<ZupplerApiHealth["pushQueue"]> {
+  const [pend, oldest, failed] = await Promise.all([
+    admin.from("zuppler_push_queue").select("id", { count: "exact", head: true }).eq("status", "pending"),
+    admin.from("zuppler_push_queue").select("received_at").eq("status", "pending").order("received_at", { ascending: true }).limit(1),
+    admin.from("zuppler_push_queue").select("id", { count: "exact", head: true }).eq("status", "failed").gte("processed_at", new Date(now.getTime() - 24 * 3600_000).toISOString()),
+  ]);
+  if (pend.error) return null;
+  return { pending: pend.count ?? 0, oldestAt: oldest.data?.[0]?.received_at ?? null, failed24h: failed.count ?? 0 };
 }

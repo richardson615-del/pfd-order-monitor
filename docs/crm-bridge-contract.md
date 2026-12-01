@@ -1,6 +1,6 @@
 # CRM bridge contract
 
-Contract version: **2026-12-01.2** (ZA4: Zuppler API issue keys + `/api/health` `zuppler_api`; 2026-12-01.1 was ZA2 `arrival.via = "api"`, Zuppler API poller; 2026-11-28.3 was AR2 email arrival times, 2026-11-28.2 AR1 order arrival, 2026-11-28.1 ED3 `update_customer`). Versions are the
+Contract version: **2026-12-01.3** (ZA8: Zuppler push queue + `GET /api/crm/zuppler-scoreboard` + `zuppler_push_queue_stuck`; 2026-12-01.2 was ZA4: Zuppler API issue keys + `/api/health` `zuppler_api`; 2026-12-01.1 was ZA2 `arrival.via = "api"`, Zuppler API poller; 2026-11-28.3 was AR2 email arrival times, 2026-11-28.2 AR1 order arrival, 2026-11-28.1 ED3 `update_customer`). Versions are the
 date of the change plus a counter for that day. Before ED3 this file carried
 no version; every change is additive unless its section says otherwise, and
 a bridge older than a change answers its new action with 400
@@ -370,6 +370,33 @@ one.
   and Zuppler's webhook delivered none of them. Only restaurants with 20 or
   more Zuppler orders in 28 days. (The brief's `zuppler_channel_silent`,
   renamed by ZA8.)
+
+- `zuppler_push_queue_stuck` (critical, ZA8): a Zuppler webhook delivery the
+  receiver queued (async push mode) has waited more than 3 minutes for the
+  push worker.
+
+**Push vs pull scoreboard (ZA8, 2026-12-01; additive).**
+`GET /api/crm/zuppler-scoreboard[?hours=24]` (CRM key, `hours` clamped to
+1–168) returns `{ checked_at, hours, poll_mode, push_mode, orders,
+push_first, pull_first, other_first, both_seen, median_gap_s, line }`. The
+counts cover every Zuppler order created in the window:
+- "push" = the earliest webhook receipt for the order that was accepted;
+- "pull" = the poller's first sighting;
+- `other_first` = neither saw it (email or sweep only);
+- `median_gap_s` = the median of push − pull seconds over orders both saw;
+  positive means pull was earlier.
+
+`line` is ready for the Daily brief, e.g. "Zuppler push vs pull (24 h): 120
+orders - push first 12%, pull first 85%, email/other 3%; median gap 14 min
+(pull earlier)." Counts only, never a customer.
+
+**Async webhook (ZA8).** With `bridge_settings.zuppler_push_mode = 'async'`,
+`POST /api/ingest/zuppler` verifies a signed delivery, queues it and answers
+`200 { ok, status: "queued", queueId }` at once. It makes no Zuppler call in
+the request. `/api/zuppler/push-worker` ingests it within seconds and writes
+its `webhook_receipts` row stamped with the delivery's arrival time. So the
+issues feed and arrival data look the same as in sync mode (the default,
+which ingests in the request).
 
 `GET /api/health` also carries `zuppler_api`:
 `{ mode, configured, last_success_at, lag_seconds, token_expires_in_s }`

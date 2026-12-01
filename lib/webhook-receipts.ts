@@ -62,6 +62,8 @@ export interface ReceiptInput {
   rawBody?: string | null;
   userAgent?: string | null;
   source?: string;
+  /** ZA8: the delivery's real arrival time when it is recorded later by the push worker. */
+  receivedAt?: string | null;
 }
 
 export async function recordWebhookReceipt(input: ReceiptInput): Promise<void> {
@@ -69,6 +71,7 @@ export async function recordWebhookReceipt(input: ReceiptInput): Promise<void> {
     const admin = supabaseAdmin();
     const { error } = await admin.from("webhook_receipts").insert({
       source: input.source ?? "zuppler",
+      ...(input.receivedAt ? { received_at: input.receivedAt } : {}),
       status: input.status,
       http_status: input.httpStatus ?? null,
       order_uuid: input.orderUuid ?? null,

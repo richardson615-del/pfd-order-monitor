@@ -1,6 +1,6 @@
 import { markOrderCancelled } from "./cancel-mark";
 import { supabaseAdmin } from "./supabase-server";
-import { ingestOrder, sendCancellationEmail } from "./canonical";
+import { ingestOrder, sendCancellationEmail, type FirstSeenVia } from "./canonical";
 import {
   fetchZupplerOrder,
   implausibleTotalReason,
@@ -25,11 +25,17 @@ export interface ZupplerIngestResult {
 export async function ingestZupplerOrderByUuid(
   orderUuid: string,
   /** AR2: the Gmail poll passes when Zuppler's order email reached the inbox. The webhook passes nothing. */
-  opts: { emailReceivedAt?: string | null } = {}
+  opts: {
+    emailReceivedAt?: string | null;
+    /** ZA1: which path is asking. Recorded as orders.first_seen_via only if this call creates the row. */
+    firstSeenVia?: FirstSeenVia | null;
+    /** ZA2: an already-loaded LoadOrder response, so the poller doesn't fetch the same order twice. */
+    preloaded?: any;
+  } = {}
 ): Promise<ZupplerIngestResult> {
   let mapped;
   try {
-    mapped = mapZupplerGraphqlOrder(await fetchZupplerOrder(orderUuid));
+    mapped = mapZupplerGraphqlOrder(opts.preloaded ?? (await fetchZupplerOrder(orderUuid)));
   } catch (err: any) {
     return { status: "error", error: err?.message ?? "zuppler fetch failed" };
   }
@@ -122,6 +128,7 @@ export async function ingestZupplerOrderByUuid(
     ...mapped.canonical,
     ticketRestaurantName: mapped.canonical.ticketRestaurantName ?? restaurant.name,
     emailReceivedAt: opts.emailReceivedAt ?? null,
+    firstSeenVia: opts.firstSeenVia ?? null,
     notes: moneyProblem
       ? [`** CHECK TOTALS: ${moneyProblem} **`, mapped.canonical.notes]
           .filter(Boolean)

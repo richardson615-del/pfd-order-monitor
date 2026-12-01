@@ -147,7 +147,7 @@ t("AR2 wiring: migration 070 is additive; the poll passes the inbox time on both
   assert.doesNotMatch(code, /\breceived_at\b|not null|drop /i, "never touches received_at; additive only");
   assert.match(src("lib/expected-migrations.ts"), /070_order_arrival\.sql/);
   const poll = src("app/api/gmail/poll/route.ts");
-  assert.match(poll, /ingestZupplerOrderByUuid\(zupplerUuid, \{ emailReceivedAt: internalDate \}\)/);
+  assert.match(poll, /ingestZupplerOrderByUuid\(zupplerUuid, \{ emailReceivedAt: internalDate(, firstSeenVia: "email")? \}\)/);
   assert.match(poll, /emailReceivedAt: internalDate,/);
   assert.match(src("lib/gmail.ts"), /res\.data\.internalDate/);
   const canonical = src("lib/canonical.ts");

@@ -136,7 +136,7 @@ export async function GET(req: NextRequest) {
         if (html && isZupplerOrderEmail(subject, html)) {
           const zupplerUuid = await extractZupplerOrderUuid(html);
           if (zupplerUuid) {
-            const z = await ingestZupplerOrderByUuid(zupplerUuid, { emailReceivedAt: internalDate });
+            const z = await ingestZupplerOrderByUuid(zupplerUuid, { emailReceivedAt: internalDate, firstSeenVia: "email" });
             if (z.status === "created") {
               created++;
             } else if (z.status === "unmapped") {

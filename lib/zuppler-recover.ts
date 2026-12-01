@@ -72,7 +72,7 @@ export async function recoverRefusedZupplerOrders(now = new Date(), env: Record<
   let recovered = 0;
   let failed = 0;
   for (const uuid of todo) {
-    const result = await ingestZupplerOrderByUuid(uuid);
+    const result = await ingestZupplerOrderByUuid(uuid, { firstSeenVia: "sweep" });
     const ok = ["created", "updated", "duplicate", "cancelled"].includes(result.status);
     if (ok) recovered++;
     else failed++;
@@ -159,7 +159,7 @@ export async function recoverNewlyMappedZupplerOrders(now = new Date()): Promise
   let recovered = 0;
   let failed = 0;
   for (const uuid of todo) {
-    const result = await ingestZupplerOrderByUuid(uuid);
+    const result = await ingestZupplerOrderByUuid(uuid, { firstSeenVia: "sweep" });
     const ok = ["created", "updated", "duplicate", "cancelled"].includes(result.status);
     if (ok) recovered++;
     else failed++;

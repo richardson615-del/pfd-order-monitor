@@ -73,4 +73,5 @@ export const EXPECTED_MIGRATIONS: readonly string[] = [
   "070_order_arrival.sql",
   "071_zuppler_api.sql",
   "072_zuppler_poller.sql",
+  "073_zuppler_push_queue.sql",
 ];

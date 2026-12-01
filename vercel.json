@@ -18,6 +18,10 @@
     {
       "path": "/api/zuppler/poll",
       "schedule": "* * * * *"
+    },
+    {
+      "path": "/api/zuppler/push-worker",
+      "schedule": "* * * * *"
     }
   ]
 }

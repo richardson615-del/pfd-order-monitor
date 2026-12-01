@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { constantTimeEquals } from "@/lib/crm-auth";
 import { ingestZupplerOrderByUuid } from "@/lib/zuppler-ingest";
 import { webhookFastDuplicate } from "@/lib/zuppler-webhook-fastpath";
+import { enqueuePush, readPushMode, receivePush } from "@/lib/zuppler-push";
 import { recordWebhookReceipt, fingerprint } from "@/lib/webhook-receipts";
 import { extractOrderUuid, orderUuidFromRawBody, zupplerWebhookDecision } from "@/lib/zuppler-webhook-auth";
 
@@ -129,6 +130,15 @@ export async function POST(req: NextRequest) {
         detail: "already ingested by the Zuppler API poller; no Zuppler call",
       });
       return NextResponse.json({ ok: true, status: "duplicate", orderId: knownId });
+    }
+
+    // ZA8: async mode = verify -> persist -> 200 now; the push worker
+    // (/api/zuppler/push-worker) ingests it. No Zuppler call in the request.
+    // The worker records the receipt at this delivery's arrival time. If the
+    // queue insert fails this falls through to the in-request ingest below.
+    const push = await receivePush({ orderUuid, rawBody, userAgent }, { mode: await readPushMode(), enqueue: (d) => enqueuePush(d) });
+    if (push.action === "queued") {
+      return NextResponse.json({ ok: true, status: "queued", queueId: push.queueId });
     }
   }
 

@@ -1,4 +1,4 @@
-# Claude Code instruction package — Workstream ZA: Zuppler orders by API (pull), webhook and email as backups
+# Claude Code instruction package — Workstream ZA: Zuppler orders by push AND pull (pull built first), email as last resort
 
 Date: 2026-12-01 · Written by Claude (chat) for Nick · Repo: `pfd-order-monitor` (bridge) first, then a small `prs-crm` follow-on
 Nick, 2026-12-01: "build an API into Zuppler so we can receive the order through that instead of a webhook … we want a very robust integration with Zuppler."
@@ -146,7 +146,7 @@ Tests: receiver answers 2xx with no outbound call (mock fetch asserts zero calls
 - Polling load: keep the minimum calls (batched ids, one live and one reconcile query per cycle). Back off hard on 429.
 
 ## 6. Delivery rules
-PR-only, auto-merge on green CI. Never push main, never `vercel --prod`, never print `.env*` values or tokens. Migrations sequential and applied per README §13. No card data. One Claude Code session per clone. Run order: **ZA0 → ZA1 → ZA2 (shadow) → ZA3 + ZA4 → ZA2 live → ZA5 → ZA7 (prs-crm) → ZA6 optional.**
+PR-only, auto-merge on green CI. Never push main, never `vercel --prod`, never print `.env*` values or tokens. Migrations sequential and applied per README §13. No card data. One Claude Code session per clone. Run order: **ZA0 → ZA1 → ZA2 (shadow) → ZA3 + ZA4 → ZA2 live → ZA5 → ZA8 (push) → ZA7 (prs-crm) → ZA6 optional.**
 
 ## 7. Run mode: unattended (Nick, 2026-12-01: "we are stopping too much, make sure it gets building")
 - Work ZA1 → ZA2 + ZA3 (shadow) → ZA4 → ZA5 → ZA8 (push) back to back in one session, one PR each, auto-merge on. **Never stop to ask "shall I start the next one?"**

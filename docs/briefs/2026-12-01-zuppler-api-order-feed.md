@@ -35,8 +35,10 @@ FACT (project research `2026-11-28-order-arrival-sweep.md`, Chef, view-only)
 FACT (`claude/PROVIDERS-zuppler.md` §4, zuppler-ruby, March 2023)
 - Orders API v4: `orders-api.zuppler.com/v4/orders/{uuid}` with `Authorization: Bearer`. Actions: `confirm`, `cancel`, `miss`, `prepare`, `picup` [sic], `delivery`. Never verified live.
 
-ASSUMPTION (to prove in ZA0)
-- `customer-service.zuppler.com` is a signed-in single-page app that lists orders (Nick's saved list `5cc7eab5…`). It most likely calls an orders-api5 search with a user bearer token. If so, the same kind of token, from a Zuppler user the bridge signs in as, authorizes `/v6/search` for PFD's restaurants with no Zuppler ask.
+FACT (Claude in Chrome, Browser 1 = Nick's main PC, 2026-12-01 11:30 CT, read-only)
+- `customer-service.zuppler.com` is already signed in there (greets "PFD"; shows a "Live orders: Premium Food Delivery RDS" queue and saved lists).
+- Loading its home page and the saved list "all orders for the day" calls **`POST https://orders-api5.zuppler.com/v6/search` → 200**, plus `restaurants-api5.zuppler.com/graphql` → 200. The list showed today's PFD orders across restaurants, with state chips **ACCEPTED, CONFIRMED, CANCELLED**.
+- So the endpoint that refused the bridge (401) answers Zuppler's own portal for the PFD login. **Path A is confirmed in principle.** What is still missing is *how* the portal authenticates: header name, token type, where it comes from, lifetime. The Chrome network reader shows URL/method/status only, and reading the portal's code from chat was blocked.
 
 UNKNOWN (ZA0 answers these, never guess)
 - U1 auth header and token type for `/v6/search`. U1b how that token is obtained and refreshed (login endpoint, lifetime from the JWT `exp` claim, refresh token yes/no).
@@ -50,7 +52,7 @@ UNKNOWN (ZA0 answers these, never guess)
 
 ### ZA0 — Credential + API probe (Nick's PC, read-only; docs + script PR only)
 This chat workspace can't reach zuppler.com and isn't allowed to read the portal's code. Claude Code on Nick's PC can.
-1. **Nick STOP (2 min):** sign into `https://customer-service.zuppler.com` in Chrome on the main PC and open the saved order list.
+1. Already done: Chrome on the main PC (Claude in Chrome "Browser 1", Chrome 158) is signed into `https://customer-service.zuppler.com` as PFD. If the session has expired, Nick signs in again (STOP). Open the saved list "all orders for the day".
 2. In that tab (Claude in Chrome network panel, or DevTools → Network if Nick prefers), record for the call that loads the order list: host + path, method, **header names**, auth scheme (`Bearer`, `api-token`, cookie), and the request body's shape. Do the same for the sign-in / token request (path, grant type, whether a refresh token comes back). Record the token's `exp` minus `iat` (lifetime) by decoding the JWT payload locally. **Never write a token, cookie, password or customer data into any file, log or PR.**
 3. Put the token in `.env.local` as `ZUPPLER_SEARCH_TOKEN` (local only), then run the existing `node scripts/probe-zuppler-search.mjs`. Extend it if needed: Bearer, raw `Authorization` and `api-token` variants, 2–3 known restaurant ids (e.g. 29908, 29924), last 24 h plus the next 48 h (scheduled orders). Fill U2–U5 in the report. Compare the count against the bridge for the same window if `.env.local` has bridge Supabase vars.
 4. GraphQL introspection on orders-api5 (no auth, then with the token): every Query and Mutation field name + args. **No mutation calls.** → U6.
@@ -126,7 +128,7 @@ Acceptance: the report exists, U1–U7 are answered or explicitly open, and a pa
 ## 4. Nick STOP list
 | Step | Why |
 |---|---|
-| Sign into customer-service.zuppler.com in Chrome on the main PC (ZA0 step 1) | Claude doesn't enter passwords |
+| Only if the customer-service.zuppler.com session in Browser 1 has expired: sign in again (ZA0 step 1) | Claude doesn't enter passwords |
 | Create the bridge's Zuppler user + set its two Vercel env vars (path A) | account creation + premiumorders env vars are Nick's |
 
 ## 5. Risks (say them in the ZA0 report if they apply)

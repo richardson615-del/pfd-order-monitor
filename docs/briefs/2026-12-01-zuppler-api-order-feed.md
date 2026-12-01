@@ -137,3 +137,10 @@ Acceptance: the report exists, U1–U7 are answered or explicitly open, and a pa
 
 ## 6. Delivery rules
 PR-only, auto-merge on green CI. Never push main, never `vercel --prod`, never print `.env*` values or tokens. Migrations sequential and applied per README §13. No card data. One Claude Code session per clone. Run order: **ZA0 → ZA1 → ZA2 (shadow) → ZA3 + ZA4 → ZA2 live → ZA5 → ZA7 (prs-crm) → ZA6 optional.**
+
+## 7. Run mode: unattended (Nick, 2026-12-01: "we are stopping too much, make sure it gets building")
+- Work ZA1 → ZA2 + ZA3 (shadow) → ZA4 → ZA5 back to back in one session, one PR each, auto-merge on. **Never stop to ask "shall I start the next one?"**
+- Every decision uses the bold defaults in §3. Anything that needs Nick (the bridge's Zuppler user, the Vercel env vars, a live check, the 48 h shadow window) goes in the PR body and the QUEUE row as "waiting on Nick: …". Then move straight on to the next package; don't wait.
+- Build and test against mocks and recorded shapes from `docs/reports/2026-12-zuppler-api-probe.md` when live credentials aren't there yet.
+- Stop only if: CI fails twice on the same PR after a real fix attempt, a repo rule conflicts with the brief, or the next step can't be undone and could reasonably go either way. Then say exactly what's needed and move to any other open ZA work.
+- One summary to Nick at the end, not one per package.

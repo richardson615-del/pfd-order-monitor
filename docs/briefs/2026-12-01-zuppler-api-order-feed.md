@@ -16,7 +16,7 @@ Repo rules (`README.md`, `docs/crm-bridge-contract.md`) win over this brief. On 
 3. **Fast.** An order lands within about 60 s of being paid. Today the bridge hears about it only after Shipday accepts. That is the 24-minute lateness on #7be85faf, and delivery orders are held until `order_time − 2h`.
 4. **Cancels and edits** are picked up by the API, not only by webhook or email.
 5. **Self-watching.** A broken token, a stalled poller, or an order found only by a backup path raises a CRM ticket the same hour.
-6. **Three independent paths, permanently:** API poll (primary), webhook (fast backup), Order Updated / receipt email (last resort). Nothing is removed.
+6. **End goal is push AND pull (Nick, 2026-12-01), both first-class:** push (Zuppler sends us the order the moment it exists) and pull (we poll `/v6/search`). Whichever lands first wins and dedupe makes the other a no-op. The receipt email stays as a last resort. Nothing is removed. Pull is built first (ZA1–ZA5) because it needs nothing from Zuppler; push is hardened and moved earlier in ZA8.
 
 ## 1. Ground truth
 
@@ -118,12 +118,22 @@ Acceptance: the report exists, U1–U7 are answered or explicitly open, and a pa
 
 ---
 
+### ZA8 — Push, first-class (after ZA4; bridge)
+Today's push is the Order Workflow `NotifyChannel` webhook. It works, but it fires late (only after Shipday accepts) and only on create/cancel. Make it a first-class path next to pull:
+1. **Receiver hardening** (`app/api/ingest/zuppler/route.ts`), per `claude/ARCHITECTURE.md` §2.4: verify → persist the raw receipt → answer 2xx immediately → process asynchronously (queue table + worker cron, or `waitUntil`). No Zuppler call inside the request. Idempotent on order uuid, so a push and a pull of the same order are one row.
+2. **Push vs pull scoreboard:** per order, `first_seen_via` plus the gap between push and pull arrival. A daily brief line ("push first N%, pull first M%, median gap") and a ZA4 alarm when push stops for a restaurant while pull still sees its orders (`zuppler_push_silent:<restaurant>`, replaces `zuppler_channel_silent`).
+3. **Earlier push (needs Order Workflow edit access, Nick decision 6):** write the exact workflow change into `docs/reference/zuppler-order-workflow.md`: `NotifyChannel create order` → the bridge in `hold` (on payment) instead of `delivery`; add `NotifyChannel` on edits if the workflow supports an update event. Nick's Chef login is view-only today, so this step is a spec only until access exists.
+4. **Push in the other direction:** status back to Zuppler is ZA6 (v4 actions, gated on a pilot write).
+5. **Push for other RDSes:** being selectable as a delivery provider in Chef is ZD3 in the 2026-11-23 project brief. Unchanged.
+Tests: receiver answers 2xx with no outbound call (mock fetch asserts zero calls); async worker ingests once; push+pull same uuid → one row, `first_seen_via` set once; silence alarm fires once a day.
+
 ## 3. Nick decisions (bold = default Claude Code takes unattended)
 1. Which Zuppler login the bridge uses (path A): **a separate Zuppler user just for the bridge, never Nick's own login.** Nick creates it (account creation is his), e.g. under order@pfdworks.com, with the same restaurant visibility as his customer-service login. He sets `ZUPPLER_API_USER` / `ZUPPLER_API_PASSWORD` in Vercel (premiumorders team).
 2. If no self-serve auth exists (path C): **don't contact Zuppler (Nick, 2026-11-23). STOP with the one-line ask in the report.**
 3. Poll speed: **every minute, 3 sweeps per run (~20 s).**
 4. Shadow → live: **Claude Code flips live after 48 h clean shadow** and reports the numbers.
 5. Status write-back (ZA6): **build only if U7 works; pilot Willie Mae's; off until Nick says go.**
+6. Earlier push (ZA8 step 3) needs someone who can edit Order Workflow 7256 ("Premium Food Delivery"): **write the spec, build everything else, and list it under "waiting on Nick". Do not contact Zuppler (Nick, 2026-11-23).**
 
 ## 4. Nick STOP list
 | Step | Why |
@@ -139,7 +149,7 @@ Acceptance: the report exists, U1–U7 are answered or explicitly open, and a pa
 PR-only, auto-merge on green CI. Never push main, never `vercel --prod`, never print `.env*` values or tokens. Migrations sequential and applied per README §13. No card data. One Claude Code session per clone. Run order: **ZA0 → ZA1 → ZA2 (shadow) → ZA3 + ZA4 → ZA2 live → ZA5 → ZA7 (prs-crm) → ZA6 optional.**
 
 ## 7. Run mode: unattended (Nick, 2026-12-01: "we are stopping too much, make sure it gets building")
-- Work ZA1 → ZA2 + ZA3 (shadow) → ZA4 → ZA5 back to back in one session, one PR each, auto-merge on. **Never stop to ask "shall I start the next one?"**
+- Work ZA1 → ZA2 + ZA3 (shadow) → ZA4 → ZA5 → ZA8 (push) back to back in one session, one PR each, auto-merge on. **Never stop to ask "shall I start the next one?"**
 - Every decision uses the bold defaults in §3. Anything that needs Nick (the bridge's Zuppler user, the Vercel env vars, a live check, the 48 h shadow window) goes in the PR body and the QUEUE row as "waiting on Nick: …". Then move straight on to the next package; don't wait.
 - Build and test against mocks and recorded shapes from `docs/reports/2026-12-zuppler-api-probe.md` when live credentials aren't there yet.
 - Stop only if: CI fails twice on the same PR after a real fix attempt, a repo rule conflicts with the brief, or the next step can't be undone and could reasonably go either way. Then say exactly what's needed and move to any other open ZA work.

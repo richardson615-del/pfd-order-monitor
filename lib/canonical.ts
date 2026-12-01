@@ -13,6 +13,9 @@ import { keepCrmCustomerEdits } from "./customer-update";
  * and everything downstream (dashboard, push, printing) only ever sees
  * this shape. Adding a new order source = writing one mapper to this type.
  */
+/** ZA1 (071): which path created an order row. */
+export type FirstSeenVia = "api" | "webhook" | "email" | "sweep" | "backfill";
+
 export interface CanonicalOrderInput {
   /** "test" is a real source in the database (migration 006) - a CRM-issued
    *  test print. It never reaches ingestOrder today, since test prints insert
@@ -40,6 +43,8 @@ export interface CanonicalOrderInput {
   receivedAt?: string | null;
   /** AR2 (070): when the order email reached PFD's inbox (Gmail internalDate) - the Gmail poll only. Never replaces receivedAt. */
   emailReceivedAt?: string | null;
+  /** ZA1 (071): the path that created the row - written on insert only, never on an update. */
+  firstSeenVia?: FirstSeenVia | null;
   /** AR2 (070): when the email itself says the order was placed, when it says. */
   placedAtSource?: string | null;
   orderType?: "pickup" | "delivery" | null;
@@ -392,6 +397,8 @@ export async function ingestOrder(
       ...(input.receivedAt ? { received_at: input.receivedAt } : {}),
       // AR2: only the Gmail poll knows these; every other path leaves them null.
       ...(input.emailReceivedAt ? { email_received_at: input.emailReceivedAt } : {}),
+      // ZA1 (071): set once here; the update branch above never touches it.
+      ...(input.firstSeenVia ? { first_seen_via: input.firstSeenVia } : {}),
       ...(input.placedAtSource ? { placed_at_source: input.placedAtSource } : {}),
       status: "new",
       kitchen_hold_until: hold.hold ? hold.releaseAt : null,

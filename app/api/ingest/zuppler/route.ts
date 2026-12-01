@@ -114,7 +114,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "no order_uuid in payload" }, { status: 422 });
   }
 
-  const result = await ingestZupplerOrderByUuid(orderUuid);
+  const result = await ingestZupplerOrderByUuid(orderUuid, { firstSeenVia: "webhook" });
   // An unsigned call's receipts say so, so the Devices page can tell them apart.
   const receipt = { orderUuid, rawBody, userAgent, ...(unsigned ? { detail: "unsigned: no token; order fetched from Zuppler's API (ZUPPLER_ACCEPT_UNSIGNED)" } : {}) };
 

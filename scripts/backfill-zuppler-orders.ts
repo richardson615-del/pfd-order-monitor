@@ -186,6 +186,7 @@ async function main() {
         received_at: mapped.canonical.receivedAt,
         status: "completed",
         ingested_via: "replay_backfill",
+        first_seen_via: "backfill",
       });
       if (insertError) {
         if (insertError.code === "23505") skipped.alreadyIngested++;

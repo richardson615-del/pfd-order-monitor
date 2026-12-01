@@ -128,10 +128,10 @@ Today's push is the Order Workflow `NotifyChannel` webhook. It works, but it fir
 Tests: receiver answers 2xx with no outbound call (mock fetch asserts zero calls); async worker ingests once; push+pull same uuid → one row, `first_seen_via` set once; silence alarm fires once a day.
 
 ## 3. Nick decisions (bold = default Claude Code takes unattended)
-1. Which Zuppler login the bridge uses (path A): **a separate Zuppler user just for the bridge, never Nick's own login.** Nick creates it (account creation is his), e.g. under order@pfdworks.com, with the same restaurant visibility as his customer-service login. He sets `ZUPPLER_API_USER` / `ZUPPLER_API_PASSWORD` in Vercel (premiumorders team).
+1. Which Zuppler login the bridge uses (path A): **DECIDED 2026-12-01 (Nick): the existing PFD customer-service login, saved as `ZUPPLER_API_USER` / `ZUPPLER_API_PASSWORD` in Vercel production at 13:23 CT.** Changing that login's password breaks the poller until Vercel is updated (ZA4 raises `zuppler_api_auth_failing`). Original default was Nick creates it (account creation is his), e.g. under order@pfdworks.com, with the same restaurant visibility as his customer-service login. He sets `ZUPPLER_API_USER` / `ZUPPLER_API_PASSWORD` in Vercel (premiumorders team).
 2. If no self-serve auth exists (path C): **don't contact Zuppler (Nick, 2026-11-23). STOP with the one-line ask in the report.**
 3. Poll speed: **every minute, 3 sweeps per run (~20 s).**
-4. Shadow → live: **Claude Code flips live after 48 h clean shadow** and reports the numbers.
+4. Shadow → live: **DECIDED 2026-12-01 (Nick): a 2-hour shadow test instead of 48 h.** Live once the 2 h report shows 0 orders missed by the API. Original default was 48 h clean shadow.
 5. Status write-back (ZA6): **build only if U7 works; pilot Willie Mae's; off until Nick says go.**
 6. Earlier push (ZA8 step 3) needs someone who can edit Order Workflow 7256 ("Premium Food Delivery"): **write the spec, build everything else, and list it under "waiting on Nick". Do not contact Zuppler (Nick, 2026-11-23).**
 

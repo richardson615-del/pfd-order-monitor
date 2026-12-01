@@ -152,7 +152,7 @@ t("AR2 wiring: migration 070 is additive; the poll passes the inbox time on both
   assert.match(src("lib/gmail.ts"), /res\.data\.internalDate/);
   const canonical = src("lib/canonical.ts");
   assert.match(canonical, /email_received_at: input\.emailReceivedAt/);
-  assert.match(src("lib/crm-orders-data.ts"), /email_received_at, placed_at_source"/);
+  assert.match(src("lib/crm-orders-data.ts"), /email_received_at, placed_at_source(, first_seen_via)?"/);
 });
 
 console.log(`order arrival: ${passed} passed`);

@@ -1,6 +1,6 @@
 # CRM bridge contract
 
-Contract version: **2026-11-28.3** (AR2: email arrival times; 2026-11-28.2 was AR1 order arrival, 2026-11-28.1 ED3 `update_customer`). Versions are the
+Contract version: **2026-12-01.1** (ZA2: `arrival.via = "api"`, Zuppler API poller; 2026-11-28.3 was AR2 email arrival times, 2026-11-28.2 AR1 order arrival, 2026-11-28.1 ED3 `update_customer`). Versions are the
 date of the change plus a counter for that day. Before ED3 this file carried
 no version; every change is additive unless its section says otherwise, and
 a bridge older than a change answers its new action with 400
@@ -989,6 +989,10 @@ have it. Additive; no existing field changed. Rules: `lib/order-arrival.ts`.
   the email reached the inbox (AR2), else `received_at` with
   `minutes_late: null`.
 - `via`:
+  - `api` - a Zuppler order the Zuppler API poller created (ZA2,
+    `orders.first_seen_via = 'api'`, migration 071). Only while the poller is
+    in `live` mode; in `shadow` it creates nothing. The CRM prints
+    "by Zuppler API" (ZA7);
   - `webhook` - a Zuppler order whose `created` webhook receipt landed with
     the row (within 60 s of `created_at`);
   - `email` - any other Zuppler order (the Gmail poll recovered its uuid from
@@ -1008,6 +1012,15 @@ have it. Additive; no existing field changed. Rules: `lib/order-arrival.ts`.
 
 The receipt lookup is the detail route's only extra read (one query for one
 order); the list never reads `webhook_receipts`.
+
+**ZA2 (2026-12-01, migrations 071-072):** Zuppler orders now have a third,
+primary path: `GET /api/zuppler/poll` (cron, every minute) searches Zuppler's
+order API and ingests through the same function as the webhook and the email,
+so dedupe is unchanged. `orders.first_seen_via` records which path created the
+row (`api` | `webhook` | `email` | `sweep` | `backfill`, set once on insert;
+null for older rows); the poller's rows read `via: "api"`. Additive: no other
+field changed. Mode lives in the bridge DB (`bridge_settings.zuppler_poll_mode`
+= off | shadow | live, default shadow).
 
 **AR2 (2026-11-28, migration 070):** the Gmail poll now keeps the message's
 own arrival time (`internalDate`) as `orders.email_received_at` for the

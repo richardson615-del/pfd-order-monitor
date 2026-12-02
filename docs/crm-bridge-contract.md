@@ -1,6 +1,6 @@
 # CRM bridge contract
 
-Contract version: **2026-12-02.1** (ZS1: "Order changes" - `GET /api/crm/order-changes`, `revision` + `last_change` on order rows, Zuppler item/time changes reach the kitchen; 2026-12-01.4 was ZA9: auto-promote issues + scoreboard `auto_lines`; 2026-12-01.3 was ZA8: Zuppler push queue + `GET /api/crm/zuppler-scoreboard` + `zuppler_push_queue_stuck`; 2026-12-01.2 was ZA4: Zuppler API issue keys + `/api/health` `zuppler_api`; 2026-12-01.1 was ZA2 `arrival.via = "api"`, Zuppler API poller; 2026-11-28.3 was AR2 email arrival times, 2026-11-28.2 AR1 order arrival, 2026-11-28.1 ED3 `update_customer`). Versions are the
+Contract version: **2026-12-02.2** (ZS4: "Zuppler write-back" - `POST /api/crm/orders/:id/zuppler-edit`, off by default; 2026-12-02.1 was ZS1: "Order changes" - `GET /api/crm/order-changes`, `revision` + `last_change` on order rows, Zuppler item/time changes reach the kitchen; 2026-12-01.4 was ZA9: auto-promote issues + scoreboard `auto_lines`; 2026-12-01.3 was ZA8: Zuppler push queue + `GET /api/crm/zuppler-scoreboard` + `zuppler_push_queue_stuck`; 2026-12-01.2 was ZA4: Zuppler API issue keys + `/api/health` `zuppler_api`; 2026-12-01.1 was ZA2 `arrival.via = "api"`, Zuppler API poller; 2026-11-28.3 was AR2 email arrival times, 2026-11-28.2 AR1 order arrival, 2026-11-28.1 ED3 `update_customer`). Versions are the
 date of the change plus a counter for that day. Before ED3 this file carried
 no version; every change is additive unless its section says otherwise, and
 a bridge older than a change answers its new action with 400
@@ -749,6 +749,7 @@ key name, `POST` its sha256 here; a "secret set" badge from `GET`; "Clear".
 | GET | `/api/crm/orders/:id` | — | `{ generated_at, order }` — the whole ticket; 404 `order_not_found` |
 | POST | `/api/crm/orders/:id/actions` | `{ action: "reprint" \| "resend_app" \| "resend" \| "cancel" \| "picked_up" \| "reopen" \| "set_ready" \| "update" \| "update_customer", actor, tz?, minutes?, order?, reason?, changed_fields?, customer_name?, customer_phone?, delivery_address?, delivery_notes? }` | `{ ok, action, … }`; update_customer answers `{ ok, action, changed, notified, reprinted, channels }` (see "Customer details changed"); cancel answers `{ ok, action, was_printed, jobs_pulled, pushed }`; picked_up answers `{ ok, action, already, completed_at? }`; reopen answers `{ ok, action, reopened, status, pushed }`; update answers `{ ok, action, changed, summary, reprinted, channels }`; 409 `order_settled` / `app_not_expected` / `not_today` / `order_cancelled` / `no_destination` / `not_phone_order` / `order_completed` / `order_not_completed` / `too_old` / `order_mismatch`; 400 `invalid_action` / `reason_required` / the phone-order codes |
 | GET | `/api/crm/accounting/orders` | `?from&to[&restaurant_id=<either id>][&limit][&offset]` | money rows for statements — see below |
+| POST | `/api/crm/orders/:id/zuppler-edit` | `{ edit_id, actor?, kind: "tip", tip }` or `{ edit_id, actor?, kind: "adjust", amount, type: "recharge" \| "refund", reason }` | `200 { ok, replay, write }`; 409 `writeback_off` (the default) — ZS4, "Zuppler write-back" below |
 | GET | `/api/crm/order-changes` | `?since=<cursor>[&limit=200]` | `{ generated_at, since, next_since, has_more, changes[] }` — every change to an order after it arrived, oldest first (ZS1, "Order changes" below) |
 
 **Who this is for:** PFD staff in a browser. So `source` is shown (`zuppler`
@@ -1576,6 +1577,45 @@ discount total and each discount with the promo code the customer used:
 `discounts IS NULL` rows; dry run by default, `--write` to apply,
 `--production` for the production database. Prints counts only. Run after
 046 is applied.
+
+### Zuppler write-back (ZS4, 2026-12-02, migration 076) — OFF by default
+
+```
+POST /api/crm/orders/:id/zuppler-edit      (Bearer CRM_WRITE_KEY)
+{ "edit_id": "<CRM's id for this edit>", "actor": "ops@pfdworks.com",
+  "kind": "tip", "tip": 6.00 }                                   // the NEW tip, dollars, > 0
+{ "edit_id": "...", "actor": "...",
+  "kind": "adjust", "amount": 4.44, "type": "refund", "reason": "wrong side" }   // or "recharge"
+```
+
+`:id` is the bridge order id (as on the order feed). The bridge sends the call
+customer-service.zuppler.com makes, `POST orders-api /v4/orders/{uuid}/adjustments.json`
+(`{name:"tip", amount}` / `{name:"total", delta, type, reason}`, cents). **Zuppler
+charges or refunds the customer's original card; the CRM never charges a
+Zuppler order.** Only tip and adjust exist: items and due time are refused
+(not confirmed by ZS0). Until the pilot write is done (Nick, a Willie Mae's
+test order), treat the effect of `tip` (new tip vs increment) as unverified.
+
+- **Off by default.** `bridge_settings.zuppler_writeback_mode` = `off` |
+  `pilot` (only the restaurant in `zuppler_writeback_pilot_restaurant`, bridge
+  or CRM id) | `live`. Off answers `409 writeback_off` and sends nothing; the
+  CRM keeps "Edit in Zuppler".
+- **Idempotent per (order, `edit_id`).** The same `edit_id` again never calls
+  Zuppler: `200 { replay: true }` if it applied, `502 zuppler_refused` if
+  Zuppler refused it, `409 in_doubt` if the first call broke mid-way (it may
+  have charged — check in Zuppler, then use a new `edit_id`). The same
+  `edit_id` with a different change: `409 edit_id_reused`.
+- **After a 2xx** the bridge reads Zuppler's adjustments back and re-reads the
+  order, so the change arrives on `GET /api/crm/order-changes` with
+  `source: "crm"`, `detected_via: "crm_edit"`, `changed_by: "crm:<actor>"`.
+  `write.applied` = `{ total_before, total_after, tip_before, tip_after,
+  adjustments_before, adjustments_after, latest: { id, state, failReason,
+  tip, total, subtotal } }` (cents; `latest.state` is Zuppler's, e.g.
+  `success`); `write.revision` = the order's revision after the re-read.
+- Errors: 400 `invalid_edit` (with `detail`: bad amount, no reason, refund
+  over Zuppler's total, tip $0, unsupported kind); 404 `order_not_found`;
+  409 `not_pilot_restaurant` / `not_a_zuppler_order` / `order_cancelled`;
+  502 `zuppler_read_failed` (nothing sent) / `zuppler_refused` / `in_doubt`.
 
 ### Order changes (ZS1, 2026-12-02, migration 075)
 

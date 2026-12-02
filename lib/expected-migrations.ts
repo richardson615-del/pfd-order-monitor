@@ -76,4 +76,5 @@ export const EXPECTED_MIGRATIONS: readonly string[] = [
   "073_zuppler_push_queue.sql",
   "074_zuppler_auto_promote.sql",
   "075_order_revisions.sql",
+  "076_zuppler_writeback.sql",
 ];

@@ -34,6 +34,10 @@ export async function ingestZupplerOrderByUuid(
     preloaded?: any;
     /** ZS1: recorded on the revision if this read changes the order. Default: from firstSeenVia. */
     detectedVia?: DetectedVia | null;
+    /** ZS4: the re-read right after a CRM write-back records the revision as the CRM's, with who and why. */
+    revisionSource?: "zuppler" | "crm" | null;
+    changedBy?: string | null;
+    changeReason?: string | null;
   } = {}
 ): Promise<ZupplerIngestResult> {
   let mapped;
@@ -133,6 +137,9 @@ export async function ingestZupplerOrderByUuid(
     emailReceivedAt: opts.emailReceivedAt ?? null,
     firstSeenVia: opts.firstSeenVia ?? null,
     detectedVia: opts.detectedVia ?? detectedViaOf(opts.firstSeenVia ?? null),
+    revisionSource: opts.revisionSource ?? null,
+    changedBy: opts.changedBy ?? null,
+    changeReason: opts.changeReason ?? null,
     notes: moneyProblem
       ? [`** CHECK TOTALS: ${moneyProblem} **`, mapped.canonical.notes]
           .filter(Boolean)

@@ -20,6 +20,7 @@ import {
   DEDUPE_SELECT,
   applyZupplerRevision,
   orderUpdateFields,
+  stableJson,
   revisableColumns,
   type CanonicalOrderInput,
 } from "../lib/canonical";
@@ -76,14 +77,15 @@ function mapped(over: Partial<CanonicalOrderInput> = {}): CanonicalOrderInput {
     customerEmail: EMAIL,
     customerAddress: ADDRESS,
     items: [
-      { name: "Cheeseburger", price: "$9.00", modifiers: ["No onion"] },
+      // The mapper adds `note` when the item has a comment (TK2); the input type does not name it.
+      { name: "Cheeseburger", price: "$9.00", modifiers: ["No onion", "extra pickles"], note: "extra pickles" } as { name: string; price: string; modifiers: string[] },
       { name: "Fries", price: "$3.00", modifiers: [] },
     ],
     lineItems: [
       { name: "Cheeseburger", quantity: 1, item_total: 9, category: "Burgers", menu_id: "m", item_id: "i1" },
       { name: "Fries", quantity: 1, item_total: 3, category: "Sides", menu_id: "m", item_id: "i2" },
     ],
-    discounts: [],
+    discounts: [{ discount_id: "d1", title: "Welcome", promocode: "HELLO", amount: null }],
     itemsTotal: 12,
     tax: 1.17,
     serviceFee: 0,
@@ -101,7 +103,20 @@ function mapped(over: Partial<CanonicalOrderInput> = {}): CanonicalOrderInput {
   };
 }
 
-/** The stored row, as Postgres returns numerics (strings), reduced to the columns a select reads. */
+/**
+ * What Postgres jsonb does to object keys: shorter keys first, then bytewise.
+ * `{name, quantity, item_total, ...}` reads back as `{name, item_id, menu_id, ...}`.
+ */
+function jsonbOrder(v: unknown): unknown {
+  if (Array.isArray(v)) return v.map(jsonbOrder);
+  if (v && typeof v === "object") {
+    const keys = Object.keys(v).sort((a, b) => a.length - b.length || (a < b ? -1 : a > b ? 1 : 0));
+    return Object.fromEntries(keys.map((k) => [k, jsonbOrder((v as any)[k])]));
+  }
+  return v;
+}
+
+/** The stored row, as Postgres returns numerics (strings) and jsonb (keys reordered), reduced to the columns a select reads. */
 function storedRow(input: CanonicalOrderInput, select: string, extra: Record<string, unknown> = {}): Record<string, any> {
   const cols = revisableColumns(input) as Record<string, any>;
   const full: Record<string, any> = {
@@ -111,7 +126,7 @@ function storedRow(input: CanonicalOrderInput, select: string, extra: Record<str
     ticket_no: 7,
     status: "accepted",
     received_at: new Date(T0 - 10 * M).toISOString(),
-    ...Object.fromEntries(Object.entries(cols).map(([k, v]) => [k, typeof v === "number" ? v.toFixed(2) : v])),
+    ...Object.fromEntries(Object.entries(cols).map(([k, v]) => [k, typeof v === "number" ? v.toFixed(2) : v && typeof v === "object" ? jsonbOrder(v) : v])),
     ...extra,
   };
   const out: Record<string, any> = {};
@@ -133,6 +148,29 @@ t("the dedupe read selects every column the revision diff compares", () => {
 t("re-reading an unchanged Zuppler order is a duplicate: no change, nothing written", () => {
   const input = mapped();
   assert.equal(orderUpdateFields(storedRow(input, DEDUPE_SELECT), revisableColumns(input)), null);
+});
+
+t("jsonb key order is not a change (the 12-15 revisions a day on ordinary orders, 2026-12-02)", () => {
+  const input = mapped();
+  const row = storedRow(input, DEDUPE_SELECT);
+  // The stored copy really is reordered, as Postgres returns it...
+  assert.notEqual(JSON.stringify(row.line_items), JSON.stringify(input.lineItems));
+  assert.notEqual(JSON.stringify(row.discounts), JSON.stringify(input.discounts));
+  assert.notEqual(JSON.stringify(row.items), JSON.stringify(input.items));
+  // ...and it still compares equal.
+  assert.equal(orderUpdateFields(row, revisableColumns(input)), null);
+  assert.equal(stableJson({ b: 1, a: [{ d: 2, c: null }] }), stableJson({ a: [{ c: null, d: 2 }], b: 1 }));
+});
+
+t("a real line change is still a change; so is a reorder of the lines", () => {
+  const input = mapped();
+  const row = storedRow(input, DEDUPE_SELECT);
+  const priced = { ...revisableColumns(input), line_items: [{ ...input.lineItems![0], item_total: 10 }, input.lineItems![1]] };
+  assert.deepEqual(Object.keys(orderUpdateFields(row, priced) ?? {}), ["line_items"]);
+  const added = { ...revisableColumns(input), items: [...input.items, { name: "Shake", price: "$4.00", modifiers: [] }] };
+  assert.deepEqual(Object.keys(orderUpdateFields(row, added) ?? {}), ["items"]);
+  const swapped = { ...revisableColumns(input), line_items: [input.lineItems![1], input.lineItems![0]] };
+  assert.deepEqual(Object.keys(orderUpdateFields(row, swapped) ?? {}), ["line_items"]);
 });
 
 t("the old select made every re-read an 'update' (the bug, for the record)", () => {

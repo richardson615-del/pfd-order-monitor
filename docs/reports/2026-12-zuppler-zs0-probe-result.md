@@ -2,7 +2,9 @@
 
 Follows `2026-12-zuppler-write-and-payments-probe.md` ("Waiting on Nick", 3 read-only checks). Nick approved 2026-12-02 running them server-side with the bridge's own Zuppler user.
 
-**Result: the payments read is not confirmed (every GET answered 400), and v4 orders carry no `actions`, so the tip / refund / cancel field names are still unknown.** New and useful: LoadOrder's `Order` has an `adjustments` list (tip, total, state …) and needs no token, and Zuppler's current total for the edited order #3c437f87 differs from the bridge's by $4.44. QUEUE row 37 stays blocked, with a narrower ask (end of this file).
+> **Update, second run (same day, 20:20 UTC, PR #203): see "Run 2" at the end.** In short, the POST payments reads work, but they show PFD's internal ledger, not card charges. LoadOrder `adjustments` explains #3c437f87's $4.44 exactly. ZS3's bridge half can be built on LoadOrder totals + adjustments. The tip and charge/refund write calls are now known from the portal's code; their exact effect needs one test write on a Willie Mae's test order.
+
+**First-run result: the payments read is not confirmed (every GET answered 400), and v4 orders carry no `actions`, so the tip / refund / cancel field names are still unknown.** New and useful: LoadOrder's `Order` has an `adjustments` list (tip, total, state …) and needs no token, and Zuppler's current total for the edited order #3c437f87 differs from the bridge's by $4.44. QUEUE row 37 stays blocked, with a narrower ask (end of this file).
 
 ## How this was run
 
@@ -65,3 +67,60 @@ Pick one or both:
 2. **OK one more LoadOrder read** of `adjustments { id state tip total subtotal deliveryCharge serviceCharge tax discount insertedAt failReason }` (no `user*` fields) for the same three orders. It's the same unauthenticated GraphQL call the bridge already makes for every order. If you'd rather settle for "Zuppler's own adjustment records vs the bridge" instead of card charges, ZS3's bridge half can then be built on that.
 
 ZS4 needs the tip / refund forms, which the v4 order didn't expose to the bridge user. Next step there is a Zuppler ticket (Kate / help@zuppler.com): "Which endpoint and body change an order's tip or apply a partial refund via API for a restaurant-admin user, and why does `GET /v4/orders/{uuid}` return `actions: []`?"
+
+
+## Run 2 — POST payments read + LoadOrder adjustments (2026-12-02 20:20 UTC)
+
+Nick approved both after the first run. One-off route again (PR #203, removed in this PR): production deployment `dpl_ELmckKYkcYT8LA5RiAKaVvK6d5Mn`, logged as `[zs0-probe]` and kept in `bridge_settings.zs0_probe2`. Same rules: payments POST allowed only to `/v5/transactions` and `/v5/transactions/balance`, with a body of only `billable_id / billable_type:"order" / page / per_page`. LoadOrder asked for no `user*` / `comments` fields. Everything was reduced to names, statuses and money. No writes.
+
+Orders: `3c437f87` (edited Sonic, 11/14), `77cf2e43` and `9fb49d23` (recent). The picker chose newer orders than in run 1.
+
+### Payments (POST, bridge token)
+
+| Order | `POST /v5/transactions` | rows | `POST /v5/transactions/balance` |
+|---|---|---|---|
+| 3c437f87 | 200 | 0 | 200, 0 accounts |
+| 77cf2e43 | 200 | 1 | 200, 2 accounts |
+| 9fb49d23 | 200 | 0 | 200, 0 accounts |
+
+- **The bridge user can read payments, using POST.** (The GET form gives 400.)
+- Transaction row fields: `id, description, amount (cents), inserted_at, updated_at, invoice_id, payload_id, payload_type, debit_account_id, credit_account_id, billable_id, billable_type, billing_rule_name`, with a `pagination {total, page, per_page, pages}`.
+- The one row (77cf2e43): `amount 1000`, `payload_type "delivery order payment"`, `billing_rule_name "Due before fees"`, on a $25.96 order. Balance rows: `name, type:"balance", owner_type, owner_id, debit, credit, total`, two accounts at −1000 / +1000.
+- **So payments-api is a ledger of money moved between accounts by billing rules, not the customer's card charges.** The edited order (#3c437f87) has no rows at all. **Data missing:** where Zuppler records the card authorization, capture and refund. The bundle's `/v5/payments/{parentPaymentId}/adjustments` suggests a payment object exists, but no read of it was found.
+
+### LoadOrder adjustments (no token)
+
+`Adjustment` types: `actions: String, comments: String, deliveryCharge: Int, discount: Int, failReason: String, id: Int, insertedAt: Date, serviceCharge: Int, state: String, subtotal: Int, tax: Int, tip: Int, total: Int, userEmail, userId, userName` (the last three not read).
+
+| Order | Zuppler `totals.total` | adjustments | Bridge `customer_total` (revision) |
+|---|---|---|---|
+| 3c437f87 | 6909 | **1: `state "success"`, subtotal −404, tax −40, tip 0, delivery 0, service 0, total −444** | 73.53 (0) |
+| 77cf2e43 | 2596 | none | 25.96 (2) |
+| 9fb49d23 | 2141 | none | 21.41 (4) |
+
+- **#3c437f87 is explained:** $73.53 − $4.44 = $69.09. One successful adjustment lowered the subtotal by $4.04 and the tax by $0.40, and `totals.total` already includes it. Amounts are signed cents (deltas, not new values).
+- The other two match the bridge and have no adjustments. Their revision counts (2, 4) are fake revisions written before #202 (below).
+
+### Tip and charge/refund write calls (from the portal's public JS, no request made)
+
+Read from `customer-service.zuppler.com/main.js` (build `aaea511ea45410a9e251`), downloaded and searched only:
+
+| Portal button | Call | Body |
+|---|---|---|
+| Modify tip (`ModifyTipModal`) | `POST https://orders-api.zuppler.com/v4/orders/{uuid}/adjustments.json` | `{ name: "tip", amount: <cents> }` (form shows the current tip greyed out and a "custom tip" box; the client refuses `amount <= 0`) |
+| Modify order (`ModifyOrderModal`) | same URL, POST | `{ name: "total", delta: <cents>, type: "recharge" \| "refund", reason: "<text, required>" }` (the client refuses a refund larger than `totals.total`) |
+| Confirm / cancel / other order actions | `PUT` the order's link (`/v4/orders/{uuid}/cancel.json`, …) | the action's params |
+
+Sent by Zuppler's auth library (`api(url, method, params)`) with the user's token. **Open, and only a write can settle it:**
+- Is the tip `amount` the new tip or an amount added to it?
+- Do `recharge` / `refund` charge or refund the card at once?
+- Does each write show up as a LoadOrder adjustment, and does the bridge user have permission to make it?
+
+### Fake revisions (fixed, PR #202)
+
+ZS1 recorded a revision on every 2-minute re-read of an unchanged order. Postgres `jsonb` reorders object keys, so the stored `line_items` / `discounts` / items-with-a-note never matched a fresh read. Logs showed `changed: ['line_items']`, `moneyDelta: {}`, `kitchen: false`. No slips went out and no money moved. Fixed in #202 (compare with keys sorted). The fake rows already written stay in `order_revisions`, and the CRM feed has served them. Removing them is a production database write; the database isn't reachable from Claude Code, so it's not done.
+
+### What this unlocks now
+
+- **ZS3 bridge half: buildable**, on LoadOrder (no token): Zuppler `totals.total` and `adjustments` (state, signed money) vs the bridge's `customer_total` and revisions, raising a mismatch issue when they disagree. The payments ledger (POST reads) can be shown alongside. **It can't confirm what the card was actually charged**; that source is still missing.
+- **ZS4 bridge half: endpoint and body known**; behind `zuppler_writeback_mode = 'off'` it can be built. **The first real write is a test on a Willie Mae's test order** (Nick 2026-12-02: writes only on such an order, never a real customer's). Needed from Nick: the test order's number or uuid and what card it's on.

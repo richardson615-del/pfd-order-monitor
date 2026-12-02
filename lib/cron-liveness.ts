@@ -35,6 +35,8 @@ export const CRON_JOBS: CronJobSpec[] = [
   { job: "monitor_check", label: "Health monitor", everyMinutes: 1, path: "/api/monitor/check" },
   { job: "zuppler_poll", label: "Zuppler API poller", everyMinutes: 1, path: "/api/zuppler/poll" },
   { job: "zuppler_push_worker", label: "Zuppler push worker", everyMinutes: 1, path: "/api/zuppler/push-worker" },
+  // One-off ZS0 read-only probe (second run); removed with its cron once the report is written.
+  { job: "zuppler_probe_zs0", label: "Zuppler ZS0 probe (one-off)", everyMinutes: 10, path: "/api/zuppler/probe-zs0" },
 ];
 
 export const MONITOR_JOB = "monitor_check";

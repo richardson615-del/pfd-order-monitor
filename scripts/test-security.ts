@@ -131,6 +131,7 @@ test("every shared secret is compared in constant time", () => {
     "app/api/gmail/poll/route.ts",
     "app/api/zuppler/poll/route.ts",
     "app/api/zuppler/push-worker/route.ts",
+    "app/api/zuppler/probe-zs0/route.ts",
   ]) {
     assert.match(code(f), /constantTimeEquals\(/, `${f} must not compare a secret with === or !==`);
   }

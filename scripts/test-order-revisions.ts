@@ -529,7 +529,8 @@ t("the kitchen lines leave the order notes off the slip (the ticket has them)", 
 
 t("the contract documents the feed and the new order fields", () => {
   const c = src("docs/crm-bridge-contract.md");
-  assert.match(c, /Contract version: \*\*2026-12-02\.1\*\*/);
+  // ZS1 is 2026-12-02.1; later changes bump the version and keep ZS1 in the history.
+  assert.match(c, /Contract version: \*\*2026-12-02\.\d+\*\*[^\n]*(?:^|\(|was )ZS1: "Order changes"|Contract version: \*\*2026-12-02\.1\*\* \(ZS1:/);
   assert.match(c, /GET \/api\/crm\/order-changes/);
   assert.match(c, /### Order changes/);
   assert.match(c, /last_change/);

@@ -109,6 +109,8 @@ export interface CanonicalOrderInput {
   /** ZS1: who changed the order and why, when the source says (the "Order Updated" email names neither today). */
   changedBy?: string | null;
   changeReason?: string | null;
+  /** ZS4: who caused a revision this copy records; 'crm' after a CRM write-back. Default 'zuppler'. */
+  revisionSource?: "zuppler" | "crm" | null;
 }
 
 /** One structured cart line (orders.line_items, migration 044). Stored snake_case. */
@@ -574,7 +576,7 @@ export async function applyZupplerRevision(
   const kitchen = isKitchenChange(existing, changes) && updateReprints(existing as any, nowMs) && !heldFromKitchen(existing, nowMs);
   const summary = kitchen ? kitchenSummary(existing, after) : [];
   const revision = buildRevision(existing, changes, {
-    source: "zuppler",
+    source: input.revisionSource === "crm" ? "crm" : "zuppler",
     detectedVia: input.detectedVia ?? "unknown",
     changedBy: input.changedBy ?? null,
     reason: input.changeReason ?? null,

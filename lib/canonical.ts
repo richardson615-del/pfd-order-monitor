@@ -178,6 +178,24 @@ const toCents = (v: unknown) => (v == null || v === "" || !Number.isFinite(Numbe
 const sameMoney = (a: unknown, b: unknown) => toCents(a) === toCents(b);
 
 /**
+ * JSON with object keys sorted at every level. Postgres `jsonb` does not keep
+ * key order (it stores shorter keys first), so the stored items / line_items
+ * / discounts come back with their keys reordered: `{name, quantity,
+ * item_total, category, menu_id, item_id}` reads back as `{name, item_id,
+ * menu_id, category, quantity, item_total}`. A plain JSON.stringify compare
+ * then saw a "change" on every re-read and ZS1 wrote a revision for each one
+ * (12-15 a day on ordinary orders, 2026-12-02). Array order still counts.
+ */
+export function stableJson(v: unknown): string {
+  if (Array.isArray(v)) return `[${v.map((x) => (x === undefined ? "null" : stableJson(x))).join(",")}]`;
+  if (v && typeof v === "object") {
+    const keys = Object.keys(v as Record<string, unknown>).filter((k) => (v as any)[k] !== undefined).sort();
+    return `{${keys.map((k) => `${JSON.stringify(k)}:${stableJson((v as any)[k])}`).join(",")}}`;
+  }
+  return JSON.stringify(v ?? null);
+}
+
+/**
  * Diffs an existing order against a freshly mapped one.
  *
  * Zuppler amends orders after the fact - a tip going from $0.00 to $11.37 is
@@ -202,7 +220,7 @@ export function orderUpdateFields(
     const from = existing[key];
 
     if (key === "items" || key === "line_items" || key === "discounts") {
-      if (JSON.stringify(from ?? []) !== JSON.stringify(to)) changes[key] = to;
+      if (stableJson(from ?? []) !== stableJson(to)) changes[key] = to;
       continue;
     }
     if (["items_total", "tax", "service_fee", "delivery_fee", "tip", "discount",

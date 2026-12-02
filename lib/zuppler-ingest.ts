@@ -1,6 +1,7 @@
 import { markOrderCancelled } from "./cancel-mark";
 import { supabaseAdmin } from "./supabase-server";
 import { ingestOrder, sendCancellationEmail, type FirstSeenVia } from "./canonical";
+import type { DetectedVia } from "./order-revisions";
 import {
   fetchZupplerOrder,
   implausibleTotalReason,
@@ -31,6 +32,8 @@ export async function ingestZupplerOrderByUuid(
     firstSeenVia?: FirstSeenVia | null;
     /** ZA2: an already-loaded LoadOrder response, so the poller doesn't fetch the same order twice. */
     preloaded?: any;
+    /** ZS1: recorded on the revision if this read changes the order. Default: from firstSeenVia. */
+    detectedVia?: DetectedVia | null;
   } = {}
 ): Promise<ZupplerIngestResult> {
   let mapped;
@@ -129,6 +132,7 @@ export async function ingestZupplerOrderByUuid(
     ticketRestaurantName: mapped.canonical.ticketRestaurantName ?? restaurant.name,
     emailReceivedAt: opts.emailReceivedAt ?? null,
     firstSeenVia: opts.firstSeenVia ?? null,
+    detectedVia: opts.detectedVia ?? detectedViaOf(opts.firstSeenVia ?? null),
     notes: moneyProblem
       ? [`** CHECK TOTALS: ${moneyProblem} **`, mapped.canonical.notes]
           .filter(Boolean)
@@ -142,6 +146,22 @@ export async function ingestZupplerOrderByUuid(
     orderId: result.orderId,
     zupplerRestaurantId: mapped.zupplerRestaurantId,
   };
+}
+
+/** ZS1: which path saw a change, from the path asking (when the caller doesn't say). */
+export function detectedViaOf(firstSeenVia: FirstSeenVia | null): DetectedVia {
+  switch (firstSeenVia) {
+    case "api":
+      return "poll";
+    case "webhook":
+      return "webhook";
+    case "email":
+      return "email";
+    case "sweep":
+      return "reconcile";
+    default:
+      return "unknown";
+  }
 }
 
 /**

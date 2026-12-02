@@ -34,6 +34,7 @@ import {
 } from "@/lib/app-update";
 import AppNav, { type TabKey, type NavTab } from "@/components/AppNav";
 import { SCREEN_ROLE_KEY, screenRole, type ScreenRole } from "@/lib/screen-role";
+import { unseenChanges } from "@/lib/order-change-banner";
 import { armAudio, isAudioArmed, onAudioStateChange, playChime, playNewOrderAlert, playOvertimeTone } from "@/lib/sound";
 import { heroSummary, kitchenSort, newlyOver } from "@/lib/countdown";
 import {
@@ -297,7 +298,10 @@ export default function OrderDashboard({
   // has passed shows even if the release never reached this tablet.
   const kitchenOrders = useMemo(() => orders.filter((o) => !heldFromKitchen(o, now)), [orders, now]);
   const waiting = useMemo(() => unaccepted(kitchenOrders), [kitchenOrders]);
-  const hasNewOrders = waiting.length > 0;
+  // ZS1: an order whose items, options or due time changed in Zuppler rings
+  // too, until somebody taps its "Order changed" bar.
+  const changedUnseen = useMemo(() => unseenChanges(kitchenOrders), [kitchenOrders]);
+  const hasNewOrders = waiting.length > 0 || changedUnseen.length > 0;
 
   /**
    * Accept, Ready and Running late, from a card. One PATCH each; the row the
@@ -330,6 +334,8 @@ export default function OrderDashboard({
   const pickedUp = useCallback((order: Order) => patchOrder(order, { status: "completed" }), [patchOrder]);
   // ED3: the "Customer details changed" bar was read - clears it on every screen.
   const customerSeen = useCallback((order: Order) => patchOrder(order, { customer_seen: true }), [patchOrder]);
+  // ZS1: the "Order changed" bar was read - clears it on every screen and stops the ring.
+  const changeSeen = useCallback((order: Order) => patchOrder(order, { change_seen: true }), [patchOrder]);
 
   /**
    * One short chime the moment a countdown crosses zero - once per order,
@@ -1185,7 +1191,7 @@ export default function OrderDashboard({
                 {isScheduled(order, now) && (i === 0 || !isScheduled(kitchen[i - 1], now)) && (
                   <div className="app-divider scheduled">Scheduled</div>
                 )}
-                <OrderCard order={order} now={now} timezone={timezone} prepMinutes={prepMinutes} acceptMinutes={preselected} onAccept={accept} onReady={markReady} onRetime={retime} onPickedUp={pickedUp} onCustomerSeen={customerSeen} />
+                <OrderCard order={order} now={now} timezone={timezone} prepMinutes={prepMinutes} acceptMinutes={preselected} onAccept={accept} onReady={markReady} onRetime={retime} onPickedUp={pickedUp} onCustomerSeen={customerSeen} onChangeSeen={changeSeen} />
               </Fragment>
             ))}
           </div>

@@ -5,6 +5,7 @@ import Link from "next/link";
 import { Order } from "@/lib/types";
 import TicketBody from "./TicketBody";
 import CustomerChangedBanner from "./CustomerChangedBanner";
+import OrderChangedBanner from "./OrderChangedBanner";
 import { ageClass, dueLabel, elapsedLabel, isScheduled, isSettled, orderFlag } from "@/lib/order-display";
 import { countdown, isUnaccepted, prepTimeLabel } from "@/lib/countdown";
 import { RUNNING_LATE_STEPS, isReady, readyChoices, runningLateMinutes } from "@/lib/ready-timer";
@@ -89,6 +90,8 @@ export default function OrderViewer({
   const retime = (minutes: number) => patch({ minutes }, "Could not change the ready time. Try again.");
   // ED3: the "Customer details changed" bar was read.
   const customerSeen = () => patch({ customer_seen: true }, "Could not clear that. Try again.");
+  // ZS1: the "Order changed" bar was read (stops the ring).
+  const changeSeen = () => patch({ change_seen: true }, "Could not clear that. Try again.");
 
   /**
    * Complete. Marks it completed, then goes back to the list - a full
@@ -212,6 +215,7 @@ export default function OrderViewer({
         )}
       </div>
 
+      <OrderChangedBanner order={order} timezone={timezone} onSeen={changeSeen} />
       <CustomerChangedBanner order={order} timezone={timezone} onSeen={customerSeen} />
 
       <div className="ticket-who">

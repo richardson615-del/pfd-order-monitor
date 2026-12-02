@@ -380,16 +380,23 @@ t("cron every minute, liveness entry, CRON_SECRET guard, migration 072 defaults 
   assert.ok(sql.includes("values ('zuppler_poll_mode', 'shadow'"));
   assert.ok(src("lib/expected-migrations.ts").includes('"072_zuppler_poller.sql"'));
   const contract = src("docs/crm-bridge-contract.md");
-  assert.match(contract, /Contract version: \*\*2026-12-01\.\d+\*\*/);
+  assert.match(contract, /Contract version: \*\*\d{4}-\d{2}-\d{2}\.\d+\*\*/);
   assert.ok(contract.includes("`api` - a Zuppler order the Zuppler API poller created"));
 });
 
-t("never print twice: ingestOrder's update branch queues no print job", () => {
+t("never print twice: a revision never queues a new-order ticket; only a kitchen change sends an UPDATED slip (ZS1)", () => {
   const c = src("lib/canonical.ts");
-  const upd = c.indexOf('.from("orders")\n      .update({');
-  const ins = c.indexOf('.from("orders")\n    .insert({');
-  assert.ok(upd > 0 && ins > upd);
-  assert.ok(!c.slice(upd, ins).includes('from("print_jobs")'), "the update branch must not touch print_jobs");
+  // The dedupe branch of ingestOrder: from finding the row to Dedupe 2.
+  const dedupe = c.slice(c.indexOf("  if (existing) {"), c.indexOf("// --- Dedupe 2"));
+  assert.ok(dedupe.includes("applyZupplerRevision("), "a real change goes through applyZupplerRevision");
+  assert.ok(!dedupe.includes('from("print_jobs")'), "the dedupe branch must not touch print_jobs");
+  const start = c.indexOf("export async function applyZupplerRevision(");
+  const body = c.slice(start, c.indexOf("\n}\n", start));
+  assert.ok(start > 0 && body.length > 0);
+  assert.ok(!body.includes('from("print_jobs")'), "the revision path writes no print job itself");
+  // Its one print path: the OE2 UPDATED fan-out, only for an item/modifier/due-time change on an open order.
+  assert.ok(body.includes('{ kind: "update", summary }'));
+  assert.ok(body.indexOf("if (kitchen) {") > 0 && body.indexOf("if (kitchen) {") < body.indexOf("resendOrder("));
 });
 
 (async () => {

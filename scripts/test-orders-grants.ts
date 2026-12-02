@@ -49,6 +49,18 @@ assert.deepEqual(grants069[0]![1]!.split(",").map((c) => c.trim().toLowerCase())
 assert.doesNotMatch(sql069, /to\s+anon/i, "069 grants nothing to anon");
 granted.add("customer_change_seen_at");
 
+// 075 (ZS1): the tablet stamps order_change_seen_at when the "Order changed"
+// bar is tapped (stops the ring). One column, as 069 did.
+const sql075 = src("db/migrations/075_order_revisions.sql")
+  .split("\n")
+  .filter((l) => !l.trim().startsWith("--"))
+  .join("\n");
+const grants075 = [...sql075.matchAll(/grant\s+update\s*\(([^)]*)\)\s*on\s+table\s+orders\s+to\s+authenticated/gi)];
+assert.equal(grants075.length, 1, "075 grants one column UPDATE on orders");
+assert.deepEqual(grants075[0]![1]!.split(",").map((c) => c.trim().toLowerCase()), ["order_change_seen_at"], "075 grants only order_change_seen_at");
+assert.doesNotMatch(sql075, /to\s+anon/i, "075 grants nothing to anon");
+granted.add("order_change_seen_at");
+
 // The session-client writers: every column they set must be granted.
 function writtenColumns(file: string): Set<string> {
   const text = src(file);

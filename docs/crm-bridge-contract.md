@@ -1,6 +1,6 @@
 # CRM bridge contract
 
-Contract version: **2026-12-01.4** (ZA9: auto-promote issues + scoreboard `auto_lines`; 2026-12-01.3 was ZA8: Zuppler push queue + `GET /api/crm/zuppler-scoreboard` + `zuppler_push_queue_stuck`; 2026-12-01.2 was ZA4: Zuppler API issue keys + `/api/health` `zuppler_api`; 2026-12-01.1 was ZA2 `arrival.via = "api"`, Zuppler API poller; 2026-11-28.3 was AR2 email arrival times, 2026-11-28.2 AR1 order arrival, 2026-11-28.1 ED3 `update_customer`). Versions are the
+Contract version: **2026-12-02.1** (ZS1: "Order changes" - `GET /api/crm/order-changes`, `revision` + `last_change` on order rows, Zuppler item/time changes reach the kitchen; 2026-12-01.4 was ZA9: auto-promote issues + scoreboard `auto_lines`; 2026-12-01.3 was ZA8: Zuppler push queue + `GET /api/crm/zuppler-scoreboard` + `zuppler_push_queue_stuck`; 2026-12-01.2 was ZA4: Zuppler API issue keys + `/api/health` `zuppler_api`; 2026-12-01.1 was ZA2 `arrival.via = "api"`, Zuppler API poller; 2026-11-28.3 was AR2 email arrival times, 2026-11-28.2 AR1 order arrival, 2026-11-28.1 ED3 `update_customer`). Versions are the
 date of the change plus a counter for that day. Before ED3 this file carried
 no version; every change is additive unless its section says otherwise, and
 a bridge older than a change answers its new action with 400
@@ -749,6 +749,7 @@ key name, `POST` its sha256 here; a "secret set" badge from `GET`; "Clear".
 | GET | `/api/crm/orders/:id` | — | `{ generated_at, order }` — the whole ticket; 404 `order_not_found` |
 | POST | `/api/crm/orders/:id/actions` | `{ action: "reprint" \| "resend_app" \| "resend" \| "cancel" \| "picked_up" \| "reopen" \| "set_ready" \| "update" \| "update_customer", actor, tz?, minutes?, order?, reason?, changed_fields?, customer_name?, customer_phone?, delivery_address?, delivery_notes? }` | `{ ok, action, … }`; update_customer answers `{ ok, action, changed, notified, reprinted, channels }` (see "Customer details changed"); cancel answers `{ ok, action, was_printed, jobs_pulled, pushed }`; picked_up answers `{ ok, action, already, completed_at? }`; reopen answers `{ ok, action, reopened, status, pushed }`; update answers `{ ok, action, changed, summary, reprinted, channels }`; 409 `order_settled` / `app_not_expected` / `not_today` / `order_cancelled` / `no_destination` / `not_phone_order` / `order_completed` / `order_not_completed` / `too_old` / `order_mismatch`; 400 `invalid_action` / `reason_required` / the phone-order codes |
 | GET | `/api/crm/accounting/orders` | `?from&to[&restaurant_id=<either id>][&limit][&offset]` | money rows for statements — see below |
+| GET | `/api/crm/order-changes` | `?since=<cursor>[&limit=200]` | `{ generated_at, since, next_since, has_more, changes[] }` — every change to an order after it arrived, oldest first (ZS1, "Order changes" below) |
 
 **Who this is for:** PFD staff in a browser. So `source` is shown (`zuppler`
 | `email` | `test` | `phone` since O1), the
@@ -1575,6 +1576,107 @@ discount total and each discount with the promo code the customer used:
 `discounts IS NULL` rows; dry run by default, `--write` to apply,
 `--production` for the production database. Prints counts only. Run after
 046 is applied.
+
+### Order changes (ZS1, 2026-12-02, migration 075)
+
+Brief `docs/briefs/2026-12-01-zuppler-order-change-sync.md` §ZS1. Nick
+2026-12-01: "if we change something on a Zuppler order it changes on the CRM
+and vice versa ... ensure it's getting charged correctly." The bridge now
+keeps every version of an order instead of overwriting it in place.
+
+**What makes a change.** A Zuppler order is re-read (poller, reconcile,
+webhook, "Order Updated" email, and since ZS1 a **hot re-read**: every open
+Zuppler order due within the next 3 h or overdue by under 1 h - not
+completed, not cancelled, no driver `picked_up` - is loaded from Zuppler at
+most every 100 s, so an edit lands within **2 minutes**; capped at **60
+LoadOrder calls a minute**, new orders and cancellations never held back by
+the cap). A re-read that changes nothing writes nothing (no revision, and
+`updated_at` does not move - before ZS1 every re-read moved it, so
+`updated_at` was not a change signal for Zuppler orders). A re-read that
+changes something writes one **revision**.
+
+**The feed.**
+
+```
+GET /api/crm/order-changes?since=0&limit=200      (Bearer CRM_WRITE_KEY)
+
+{
+  "generated_at": "2026-12-02T23:05:00.000Z",
+  "since": 0,
+  "next_since": 17,
+  "has_more": false,
+  "changes": [
+    {
+      "cursor": 17,
+      "order_id": "a1",
+      "external_id": "7f3a…",            // Zuppler order uuid
+      "order_source": "zuppler",
+      "order_number": "1184",
+      "ticket_no": 7,
+      "restaurant": { "id": "940bf644-…", "crm_restaurant_id": "45bef1a1-…" },
+      "rev": 1,
+      "source": "zuppler",                 // zuppler | crm | phone (only zuppler is written today)
+      "detected_via": "poll",              // poll | reconcile | email | webhook | crm_edit | unknown
+      "detected_at": "2026-12-02T23:04:51.000Z",
+      "money_delta": { "items_total": 30, "customer_total": 33 },   // cents, after - before, changed fields only
+      "changed": ["items", "line_items", "items_total", "customer_total"],
+      "items": { "added": ["Cheeseburger (No onion, Sauce +$0.30)"], "removed": ["Cheeseburger (No onion)"] },
+      "due_time": null,                    // { from, to } when it moved
+      "total": { "from": 19.16, "to": 19.49 },
+      "summary": ["- Cheeseburger (No onion)", "+ Cheeseburger (No onion, Sauce +$0.30)", "TOTAL $19.16 -> $19.49", "ITEMS TOTAL $12.00 -> $12.30"],
+      "changed_by": null,                  // who, when the source says (Zuppler's email doesn't today)
+      "reason": null,
+      "kitchen_notified": true
+    }
+  ]
+}
+```
+
+- **Cursor.** `since` is the `next_since` of the last read (absent or `0` =
+  from the start; not a whole number = 400 `invalid_cursor`). `limit`
+  default 200, max 500; `has_more: true` means read again at once. A change
+  is served once it is 5 s old, so the cursor never skips a revision that
+  committed a moment late. Store `next_since`; be idempotent per
+  `(order_id, rev)` - a replayed entry must be a no-op.
+- **No customer PII.** Customer name, phone, email, address and the order
+  notes are named in `changed` (e.g. `customer_address`) and in `summary`
+  ("customer address changed"), never copied. Item lines are the printed
+  lines with anything phone- or email-shaped removed.
+- **Money.** `money_delta` is per field in cents (`items_total`, `tax`,
+  `service_fee`, `delivery_fee`, `tip`, `discount`, `surcharge`,
+  `included_tax`, `hidden_fee`, `customer_total`). The new values are on the
+  order (`GET /api/crm/orders/:id`), as before. Who each delta belongs to is
+  the CRM's existing field mapping (ZS2).
+- **Who is charged** is unchanged: for a Zuppler order Zuppler charges the
+  customer. This feed says what the order now says; whether Zuppler charged
+  that is ZS3 (`docs/reports/2026-12-zuppler-write-and-payments-probe.md`).
+
+**On order rows (list and detail), additive:**
+
+- `revision` - how many times the order changed after it arrived; `0` = never.
+- `last_change` - `{ rev, at, source, detected_via, money_delta }` of the
+  newest change, or `null`. A list poll with `since=<ISO>` sees the row
+  (its `updated_at` moved); compare `revision` with what the CRM has and
+  read the feed for the detail.
+
+**The kitchen.** An item, modifier or due-time change on an order not
+completed and received today (the same rule as `update`) reaches the
+restaurant the way a phone `update` does: an UPDATED slip on every channel
+(printers: `queued_by = reprint:update:zuppler`, the ticket leads with
+`*** UPDATED - ORDER #n ***` then what changed - `NEW TIME: 6:30 PM (was
+6:00 PM)`, `+ item`, `- item`, `TOTAL $x -> $y`; the PC inbox `[UPDATED]`,
+skipped for a CRM-orders-only PC as at ingest; the tablet push `UPDATED -
+Order #n`), plus an **"Order changed <time>"** bar on the tablet's card and
+ticket, and the tablet **rings** (the new-order chime) until somebody taps
+the bar (`PATCH /api/orders/:id { change_seen: true }`). A money-only change
+(tip, fee, discount, credit, a price change on the same lines) and any
+change to a completed or older order is silent. Order rows also carry
+`order_changed_at`, `order_change_summary` and `order_change_seen_at` for the
+tablet (not in the CRM list shape).
+
+**Not in this version:** revisions for phone-order updates (OE2 keeps its
+`raw_payload.last_update`; `source: phone` is reserved), the CRM -> Zuppler
+write (ZS4), the payments check (ZS3).
 
 ## Email delivery (Automatic Email Manager restaurants)
 

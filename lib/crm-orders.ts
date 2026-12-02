@@ -216,6 +216,9 @@ export interface OrderRowInput {
   placed_at_source?: string | null;
   /** ZA1 (071): the path that created the row (api | webhook | email | sweep | backfill). */
   first_seen_via?: string | null;
+  /** ZS1 (075): newest revision number (0 = never changed) and its summary. */
+  revision?: number | null;
+  last_change?: unknown;
 }
 
 // AR1: the arrival rules live in lib/order-arrival.ts (pure, tested on their own).
@@ -286,6 +289,35 @@ export interface OrderListRow {
    *  email-path order (its placed time is unknown until AR2), a backfilled one, or a gap that isn't believable. */
   reached_us_at: string | null;
   arrival_minutes: number | null;
+  /** ZS1 (075): how many times the order changed after it arrived (0 = never). The changes: GET /api/crm/order-changes. */
+  revision: number;
+  /** ZS1: the newest change, or null when it never changed. money_delta is cents per field, after - before. */
+  last_change: LastChange | null;
+}
+
+export interface LastChange {
+  rev: number;
+  at: string | null;
+  source: string | null;
+  detected_via: string | null;
+  money_delta: Record<string, number>;
+}
+
+/** ZS1: revision + last_change for a list row or the detail. Absent columns (an older row) read as never changed. */
+export function revisionFields(o: { revision?: number | null; last_change?: unknown }): { revision: number; last_change: LastChange | null } {
+  const lc = o.last_change && typeof o.last_change === "object" ? (o.last_change as Record<string, any>) : null;
+  return {
+    revision: typeof o.revision === "number" && Number.isFinite(o.revision) ? o.revision : 0,
+    last_change: lc
+      ? {
+          rev: Number(lc.rev ?? 0),
+          at: typeof lc.at === "string" ? lc.at : null,
+          source: typeof lc.source === "string" ? lc.source : null,
+          detected_via: typeof lc.detected_via === "string" ? lc.detected_via : null,
+          money_delta: lc.money_delta && typeof lc.money_delta === "object" ? lc.money_delta : {},
+        }
+      : null,
+  };
 }
 
 const num = (v: unknown): number | null => (v == null || v === "" ? null : Number.isFinite(Number(v)) ? Number(v) : null);
@@ -345,6 +377,7 @@ export function shapeOrderRow(o: OrderRowInput, r: RestaurantRef, jobs: PrintJob
     flags: orderFlags(o, prep, now),
     reached_us_at: o.created_at ?? null,
     arrival_minutes: orderArrival(o).minutes_late,
+    ...revisionFields(o),
   };
 }
 

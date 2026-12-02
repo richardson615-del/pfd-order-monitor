@@ -20,6 +20,7 @@ const STATUS_TIMESTAMP_COLUMN: Record<string, string> = {
  *   { ready: true }               the food is ready (PA5); stamps ready_at once
  *   { minutes }                   re-time an accepted, not-ready order (minutes from Accept); a cook_time_log row (BT1)
  *   { status: "opened" | "completed" | "printed" | "new" }
+ *   { change_seen: true }         ZS1: the "Order changed" bar was tapped - stops the ring.
  *   { customer_seen: true }       ED3: the yellow "Customer details changed" banner was tapped -
  *                                 stamps customer_change_seen_at, so it clears on every screen
  * Relies on the caller's Supabase session (cookie on the tablet, Bearer from
@@ -144,6 +145,13 @@ export async function PATCH(req: NextRequest, { params }: { params: { id: string
   // because customer_changed_at would then be later than this).
   if (patch.kind === "customer_seen") {
     const { data, error } = await supabase.from("orders").update({ customer_change_seen_at: now }).eq("id", params.id).select().single();
+    if (error) return NextResponse.json({ error: error.message }, { status: 400 });
+    return NextResponse.json({ order: data });
+  }
+
+  // ZS1: the "Order changed" bar was read - clears it everywhere and stops the ring.
+  if (patch.kind === "change_seen") {
+    const { data, error } = await supabase.from("orders").update({ order_change_seen_at: now }).eq("id", params.id).select().single();
     if (error) return NextResponse.json({ error: error.message }, { status: 400 });
     return NextResponse.json({ order: data });
   }

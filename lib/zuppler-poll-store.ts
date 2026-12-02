@@ -3,7 +3,7 @@
  * Reads only what the poller needs; never selects customer columns.
  */
 import { supabaseAdmin } from "./supabase-server";
-import { parseMode, type ExistingOrder, type PollMode, type PollRunRecord, type PollStore, type SeenRow } from "./zuppler-poll";
+import { HOT_AHEAD_MS, HOT_CANDIDATES_MAX, HOT_OVERDUE_MS, parseMode, type ExistingOrder, type HotOrder, type PollMode, type PollRunRecord, type PollStore, type SeenRow } from "./zuppler-poll";
 
 const CHUNK = 200;
 const chunks = <T,>(xs: T[], n = CHUNK) => Array.from({ length: Math.ceil(xs.length / n) }, (_, i) => xs.slice(i * n, i * n + n));
@@ -94,6 +94,47 @@ export function supabasePollStore(admin: any = supabaseAdmin()): PollStore {
     async recordRun(run: PollRunRecord) {
       const { error } = await admin.from("zuppler_poll_runs").insert(run);
       if (error) console.error("zuppler poll: run record failed -", error.message);
+    },
+
+    // ZS1 (075): the hot re-read's candidates - open Zuppler orders by due time
+    // (no customer columns), with when each was last loaded (zuppler_hot_reads).
+    async hotOrders(nowMs: number): Promise<HotOrder[]> {
+      const { data, error } = await admin
+        .from("orders")
+        .select("external_id, due_time, status, driver_status, cancelled_at")
+        .eq("source", "zuppler")
+        .is("cancelled_at", null)
+        .not("status", "in", "(completed,cancelled)")
+        .gte("due_time", iso(nowMs - HOT_OVERDUE_MS))
+        .lte("due_time", iso(nowMs + HOT_AHEAD_MS))
+        .order("due_time", { ascending: true })
+        .limit(HOT_CANDIDATES_MAX);
+      if (error) throw new Error(`hot orders read failed: ${error.message}`);
+      const rows = (data ?? []) as any[];
+      const uuids = rows.map((r) => String(r.external_id).toLowerCase());
+      const readAt = new Map<string, string>();
+      for (const part of chunks(uuids)) {
+        if (!part.length) continue;
+        const { data: reads, error: readErr } = await admin.from("zuppler_hot_reads").select("order_uuid, read_at").in("order_uuid", part);
+        if (readErr) throw new Error(`zuppler_hot_reads read failed: ${readErr.message}`);
+        for (const r of reads ?? []) readAt.set(r.order_uuid, r.read_at);
+      }
+      return rows.map((r, i) => ({
+        uuid: uuids[i]!,
+        dueAt: r.due_time ?? null,
+        rereadAt: readAt.get(uuids[i]!) ?? null,
+        status: r.status ?? null,
+        driverStatus: r.driver_status ?? null,
+        cancelled: Boolean(r.cancelled_at),
+      }));
+    },
+
+    async markReread(uuids: string[], atMs: number) {
+      const rows = [...new Set(uuids.map((u) => u.toLowerCase()))].map((order_uuid) => ({ order_uuid, read_at: iso(atMs) }));
+      for (const part of chunks(rows)) {
+        const { error } = await admin.from("zuppler_hot_reads").upsert(part, { onConflict: "order_uuid" });
+        if (error) console.error("zuppler poll: reread stamp failed -", error.message);
+      }
     },
   };
 }

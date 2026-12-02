@@ -6,6 +6,7 @@ import { pushToRestaurantApps } from "./partner-push";
 import { resolveFooter } from "./footer-engine";
 import { emailSkipReason } from "./email-routing";
 import { keepCrmCustomerEdits } from "./customer-update";
+import type { DetectedVia } from "./order-revisions";
 
 /**
  * The canonical order: the single contract every ingestion source must
@@ -102,6 +103,12 @@ export interface CanonicalOrderInput {
   rawHtml?: string | null;
   /** Original webhook/API payload - API sources only. */
   rawPayload?: unknown;
+
+  /** ZS1 (075): how this copy of the order reached us - recorded on a revision when it changes an existing order. */
+  detectedVia?: DetectedVia | null;
+  /** ZS1: who changed the order and why, when the source says (the "Order Updated" email names neither today). */
+  changedBy?: string | null;
+  changeReason?: string | null;
 }
 
 /** One structured cart line (orders.line_items, migration 044). Stored snake_case. */
@@ -166,12 +173,9 @@ export function moneyVariance(input: {
   return Math.round((Number(input.customerTotal) - components) * 100) / 100;
 }
 
-const sameMoney = (a: unknown, b: unknown) => {
-  const na = a == null ? null : Number(a);
-  const nb = b == null ? null : Number(b);
-  if (na == null || nb == null) return na === nb;
-  return Math.abs(na - nb) < 0.005;
-};
+/** ZS1: cents to cents - two amounts are the same when they round to the same cent. */
+const toCents = (v: unknown) => (v == null || v === "" || !Number.isFinite(Number(v)) ? null : Math.round(Number(v) * 100));
+const sameMoney = (a: unknown, b: unknown) => toCents(a) === toCents(b);
 
 /**
  * Diffs an existing order against a freshly mapped one.
@@ -218,6 +222,47 @@ export function orderUpdateFields(
 }
 
 /**
+ * ZS1: the dedupe read selects EVERY column orderUpdateFields compares, plus
+ * what deciding the kitchen notice needs. It used to omit discount,
+ * surcharge, included_tax and hidden_fee; Zuppler's money() maps those to 0,
+ * not null, so 0 compared against an unread (undefined) value counted as a
+ * change on every re-read - every no-op re-read wrote the row and moved
+ * updated_at. Pinned by scripts/test-order-revisions.ts.
+ */
+export const DEDUPE_SELECT =
+  "id, restaurant_id, order_number, ticket_no, status, received_at, kitchen_hold_until, order_type, due_time, customer_name, customer_phone, customer_email, customer_address, items, line_items, discounts, items_total, tax, service_fee, delivery_fee, tip, discount, surcharge, included_tax, hidden_fee, customer_total, payment_type, notes";
+
+/** ZS1: the columns a Zuppler revision may change, from a freshly mapped order. */
+export function revisableColumns(input: CanonicalOrderInput): Record<string, unknown> {
+  return {
+    order_type: input.orderType ?? null,
+    due_time: input.dueTime ?? null,
+    customer_name: input.customerName ?? null,
+    customer_phone: input.customerPhone ?? null,
+    customer_email: input.customerEmail ?? null,
+    customer_address: input.customerAddress ?? null,
+    items: input.items,
+    line_items: input.lineItems ?? null,
+    discounts: input.discounts ?? null,
+    items_total: input.itemsTotal ?? null,
+    tax: input.tax ?? null,
+    service_fee: input.serviceFee ?? null,
+    delivery_fee: input.deliveryFee ?? null,
+    tip: input.tip ?? null,
+    discount: input.discount ?? null,
+    surcharge: input.surcharge ?? null,
+    included_tax: input.includedTax ?? null,
+    hidden_fee: input.hiddenFee ?? null,
+    customer_total: input.customerTotal ?? null,
+    payment_type: input.paymentType ?? null,
+    notes: input.notes ?? null,
+  };
+}
+
+/** The columns orderUpdateFields compares - DEDUPE_SELECT must read all of them. */
+export const COMPARED_FIELDS: readonly string[] = MUTABLE_FIELDS;
+
+/**
  * Single write path for orders from ANY source.
  * De-duplicates, inserts, sends push, and queues print jobs for every
  * active print device at the restaurant.
@@ -230,8 +275,7 @@ export async function ingestOrder(
   // --- Dedupe 1: same source, same external id ---
   const { data: existing } = await admin
     .from("orders")
-    // One literal string: concatenation defeats supabase-js's type inference.
-    .select("id, order_type, due_time, customer_name, customer_phone, customer_email, customer_address, items, line_items, discounts, items_total, tax, service_fee, delivery_fee, tip, customer_total, payment_type, notes")
+    .select(DEDUPE_SELECT)
     .eq("source", input.source)
     .eq("external_id", input.externalId)
     .maybeSingle();
@@ -246,29 +290,7 @@ export async function ingestOrder(
       return { status: "duplicate", orderId: existing.id };
     }
 
-    const next = {
-      order_type: input.orderType ?? null,
-      due_time: input.dueTime ?? null,
-      customer_name: input.customerName ?? null,
-      customer_phone: input.customerPhone ?? null,
-      customer_email: input.customerEmail ?? null,
-      customer_address: input.customerAddress ?? null,
-      items: input.items,
-      line_items: input.lineItems ?? null,
-      discounts: input.discounts ?? null,
-      items_total: input.itemsTotal ?? null,
-      tax: input.tax ?? null,
-      service_fee: input.serviceFee ?? null,
-      delivery_fee: input.deliveryFee ?? null,
-      tip: input.tip ?? null,
-      discount: input.discount ?? null,
-      surcharge: input.surcharge ?? null,
-      included_tax: input.includedTax ?? null,
-      hidden_fee: input.hiddenFee ?? null,
-      customer_total: input.customerTotal ?? null,
-      payment_type: input.paymentType ?? null,
-      notes: input.notes ?? null,
-    };
+    const next = revisableColumns(input);
 
     // ED3: details dispatch corrected in the CRM are not put back by a revision.
     // Read on its own so the dedupe read above never depends on migration 069.
@@ -280,32 +302,7 @@ export async function ingestOrder(
     }
     if (!changes) return { status: "duplicate", orderId: existing.id };
 
-    console.log("Zuppler order adjusted", {
-      orderId: existing.id,
-      externalId: input.externalId,
-      changed: Object.keys(changes),
-      totalFrom: existing.customer_total,
-      totalTo: next.customer_total,
-    });
-
-    const { error: updateError } = await admin
-      .from("orders")
-      .update({
-        ...changes,
-        // An amended order changes the arithmetic, so the tripwire is
-        // recomputed rather than left describing the original figures.
-        money_variance: moneyVariance(input),
-        raw_payload: input.rawPayload ?? null,
-      })
-      .eq("id", existing.id);
-
-    if (updateError) return { status: "error", error: updateError.message };
-
-    // Deliberately NOT re-queuing a print job. The kitchen ticket is already
-    // out, and a second one risks the food being made twice - a far worse
-    // failure than a stale figure on paper. The dashboard now shows the
-    // corrected money, which is what reconciliation and driver payout use.
-    return { status: "updated", orderId: existing.id };
+    return applyZupplerRevision(existing as Record<string, any>, changes, input);
   }
 
   // --- Dedupe 2 (cross-source): same restaurant + order number arriving via
@@ -514,6 +511,112 @@ export async function ingestOrder(
   );
 
   return { status: "created", orderId: inserted.id };
+}
+
+/**
+ * ZS1: a Zuppler revision that really changed something. Keeps every
+ * version instead of overwriting in place:
+ *
+ *  1. one order_revisions row (no customer PII) and the order's changed
+ *     columns, written together by apply_order_revision (migration 075) -
+ *     one transaction, rev numbered under the row lock;
+ *  2. an item, modifier or due-time change on an order the kitchen still
+ *     has (not completed, received today - updateReprints, the same rule
+ *     as a phone update) gets an UPDATED slip with the change first on
+ *     every channel the restaurant receives orders on (lib/order-resend.ts,
+ *     the OE2 path) and the tablet's "Order changed" bar, which rings until
+ *     tapped. Money-only changes (tip, fee, discount, credit) are silent.
+ *
+ * Before ZS1 this deliberately never reprinted ("a second ticket risks the
+ * food being made twice"). The UPDATED slip answers that: it leads with
+ * *** UPDATED *** and what changed, exactly as phone updates have since
+ * OE2, and it only goes out when the food itself changed.
+ */
+export interface RevisionDeps {
+  admin?: any;
+  now?: number;
+  /** The UPDATED fan-out (lib/order-resend.ts resendOrder); injected by tests. */
+  resend?: (order: Record<string, any>, summary: string[]) => Promise<{ channels: { channel: string; ok: boolean }[] }>;
+}
+
+export async function applyZupplerRevision(
+  existing: Record<string, any>,
+  changes: Record<string, unknown>,
+  input: CanonicalOrderInput,
+  deps: RevisionDeps = {}
+): Promise<IngestResult> {
+  const admin = deps.admin ?? supabaseAdmin();
+  const { buildRevision, isKitchenChange, kitchenSummary } = await import("./order-revisions");
+  const { updateReprints } = await import("./crm-orders");
+  const nowMs = deps.now ?? Date.now();
+  const at = new Date(nowMs).toISOString();
+  const after = { ...existing, ...changes };
+  const { heldFromKitchen } = await import("./advance-order");
+  // A held advance order hasn't reached the kitchen yet: its release prints the current version, so no UPDATED slip.
+  const kitchen = isKitchenChange(existing, changes) && updateReprints(existing as any, nowMs) && !heldFromKitchen(existing, nowMs);
+  const summary = kitchen ? kitchenSummary(existing, after) : [];
+  const revision = buildRevision(existing, changes, {
+    source: "zuppler",
+    detectedVia: input.detectedVia ?? "unknown",
+    changedBy: input.changedBy ?? null,
+    reason: input.changeReason ?? null,
+    kitchen,
+  });
+
+  console.log("Zuppler order adjusted", {
+    orderId: existing.id,
+    externalId: input.externalId,
+    changed: Object.keys(changes),
+    kitchen,
+    moneyDelta: revision.money_delta,
+  });
+
+  // The slip printers read raw_payload.last_update.summary (app/api/print/epson);
+  // revision is filled in by the function.
+  const base = input.rawPayload && typeof input.rawPayload === "object" && !Array.isArray(input.rawPayload) ? (input.rawPayload as Record<string, unknown>) : { payload: input.rawPayload ?? null };
+  const rawPayload = {
+    ...base,
+    last_update: { at, by: "zuppler", kind: "zuppler", reason: "changed in Zuppler", changed: Object.keys(changes), summary: kitchen ? summary : revision.diff.summary },
+  };
+  const patch: Record<string, unknown> = {
+    ...changes,
+    // An amended order changes the arithmetic, so the tripwire is
+    // recomputed rather than left describing the original figures.
+    money_variance: moneyVariance(input),
+    raw_payload: rawPayload,
+    ...(kitchen ? { order_changed_at: at, order_change_summary: summary } : {}),
+  };
+
+  const { data: rev, error: rpcError } = await admin.rpc("apply_order_revision", {
+    p_order_id: existing.id,
+    p_patch: patch,
+    p_revision: revision,
+  });
+
+  if (rpcError) {
+    // Never lose the corrected money over the record of it: write the order
+    // the old way and say loudly that this change has no revision row.
+    console.error("order revision NOT recorded, order updated in place -", existing.id, rpcError.message);
+    const { error: updateError } = await admin
+      .from("orders")
+      .update({ ...changes, money_variance: moneyVariance(input), raw_payload: input.rawPayload ?? null })
+      .eq("id", existing.id);
+    if (updateError) return { status: "error", error: updateError.message };
+    return { status: "updated", orderId: existing.id };
+  }
+
+  if (kitchen) {
+    await attempt("updated slip", existing.id, async () => {
+      // The whole row as it now stands: the PC-inbox ticket is composed from it.
+      const { data: full } = await admin.from("orders").select("*").eq("id", existing.id).maybeSingle();
+      const order = full ?? { ...after, source: "zuppler" };
+      const sent = deps.resend
+        ? await deps.resend(order, summary)
+        : await (await import("./order-resend")).resendOrder(order, "zuppler", { kind: "update", summary }, { origin: "zuppler" });
+      console.log("Zuppler change sent to the kitchen", JSON.stringify({ order: existing.id, rev, channels: sent.channels.map((c) => `${c.channel}:${c.ok ? "ok" : "failed"}`) }));
+    });
+  }
+  return { status: "updated", orderId: existing.id };
 }
 
 /**

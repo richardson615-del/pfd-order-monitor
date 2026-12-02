@@ -43,7 +43,7 @@ export async function GET(req: NextRequest) {
   const failed = summary.sweeps.filter((s) => !s.ok).length;
   const detail = summary.skipped
     ? `${summary.mode}: skipped (${summary.skipped})`
-    : `${summary.mode}: ${summary.sweeps.length} sweep(s), ${failed} failed, ${summary.sweeps.reduce((n, s) => n + s.hits, 0)} hit(s) in ${Date.now() - started} ms`;
+    : `${summary.mode}: ${summary.sweeps.length} sweep(s), ${failed} failed, ${summary.sweeps.reduce((n, s) => n + s.hits, 0)} hit(s)${summary.hot ? `, hot ${summary.hot.read} read / ${summary.hot.capped} capped` : ""} in ${Date.now() - started} ms`;
   await recordCronRun(supabaseAdmin(), "zuppler_poll", { ok: failed === 0, detail });
 
   // ZA9: after a successful shadow run, promote to live once the clean
@@ -59,5 +59,8 @@ export async function GET(req: NextRequest) {
     skipped: summary.skipped ?? null,
     auto_promote: autoPromote ? { action: autoPromote.action, reason: (autoPromote as any).reason ?? null } : null,
     sweeps: summary.sweeps.map((s) => ({ kind: s.kind, ok: s.ok, error: s.error, hits: s.hits, actions: s.actions, unknown_states: s.unknownStates, ingest: s.ingestResults })),
+    // ZS1: the 2-minute hot re-read of live orders, and LoadOrder calls against the 60/min cap.
+    hot: summary.hot ?? null,
+    loads: summary.loads ?? null,
   });
 }

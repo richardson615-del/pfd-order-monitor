@@ -36,7 +36,9 @@ export type OrderPatch =
   | { kind: "retime"; minutes: number }
   | { kind: "status"; status: "new" | "opened" | "completed" | "printed" }
   /** ED3: somebody tapped the yellow "Customer details changed" banner. */
-  | { kind: "customer_seen" };
+  | { kind: "customer_seen" }
+  /** ZS1: somebody tapped the "Order changed" bar (stops the ring). */
+  | { kind: "change_seen" };
 
 export type OrderPatchResult = { ok: true; patch: OrderPatch } | { ok: false; error: string; code: string };
 
@@ -49,6 +51,7 @@ const minutesError = `minutes must be a whole number from ${MIN_PREP_MINUTES} to
  *   { minutes }                   re-time an accepted order (minutes from Accept)
  *   { status }                    the old status writes, unchanged
  *   { customer_seen: true }       ED3: the "Customer details changed" banner was tapped
+ *   { change_seen: true }         ZS1: the "Order changed" bar was tapped
  */
 export function parseOrderPatch(body: unknown): OrderPatchResult {
   const b = (body && typeof body === "object" ? body : {}) as Record<string, unknown>;
@@ -59,6 +62,10 @@ export function parseOrderPatch(body: unknown): OrderPatchResult {
   if (b.customer_seen === true) {
     if (hasMinutes || "status" in b || b.accepted === true || b.ready === true) return { ok: false, error: "send customer_seen on its own", code: "invalid_body" };
     return { ok: true, patch: { kind: "customer_seen" } };
+  }
+  if (b.change_seen === true) {
+    if (hasMinutes || "status" in b || b.accepted === true || b.ready === true || b.customer_seen === true) return { ok: false, error: "send change_seen on its own", code: "invalid_body" };
+    return { ok: true, patch: { kind: "change_seen" } };
   }
   if (b.accepted === true) return { ok: true, patch: { kind: "accept", minutes } };
   if (b.ready === true) {

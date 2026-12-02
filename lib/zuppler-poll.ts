@@ -20,6 +20,7 @@
  * hit from it. One order's ingest error is counted, not fatal to the run.
  */
 import type { FirstSeenVia } from "./canonical";
+import type { DetectedVia } from "./order-revisions";
 import type { ZupplerIngestResult } from "./zuppler-ingest";
 import type { ZupplerOrderSource } from "./zuppler-api";
 import { ZupplerAuthError, ZupplerHttpError, ZupplerShapeError, redact, type ZupplerSearchHit } from "./zuppler-api";
@@ -47,6 +48,31 @@ export const LEASE_MS = 75_000;
  */
 export const REREAD_MAX_PER_RECONCILE = 25;
 export const REREAD_FROM_MS = 2 * 3600_000;
+
+/**
+ * ZS1: the hot re-read. A Zuppler order the kitchen is working on right now
+ * (we have it, not cancelled, not completed, no driver has picked it up, due
+ * within the next 3 h or overdue by under 1 h) is re-read from Zuppler so an
+ * edit lands within 2 minutes instead of the reconcile's 15. Read from the
+ * DATABASE, not from search hits: the live search window starts ~10 min
+ * back, so an order overdue by more than that is never in it.
+ *
+ * Every HOT_EVERY_MS (100 s) at most per order. Sweeps run ~20 s apart, so
+ * the worst case between an edit and its re-read is 100 + 20 = 120 s.
+ *
+ * Cap: LOADS_PER_RUN_CAP LoadOrder calls per cron run (one run per minute,
+ * one poller at a time under the lease) = 60 a minute. New orders,
+ * cancellations and total changes are never deferred by the cap - they count
+ * toward it, and the re-reads (ZA5's and the hot ones) get what's left.
+ * Capped re-reads are logged and counted; the soonest-due go first.
+ */
+export const HOT_EVERY_MS = 100_000;
+export const HOT_AHEAD_MS = 3 * 3600_000;
+export const HOT_OVERDUE_MS = 3600_000;
+export const HOT_CANDIDATES_MAX = 200;
+export const LOADS_PER_RUN_CAP = 60;
+/** No hot re-read starts past this point of the 60 s function. */
+export const HOT_DEADLINE_MS = 48_000;
 
 /**
  * "Paid - the restaurant should make this." ZA0 saw only `confirmed` (130 of
@@ -91,6 +117,36 @@ export interface ExistingOrder {
   id: string;
   cancelled: boolean;
 }
+
+/** ZS1: an open Zuppler order as the hot re-read sees it (from the orders table; no customer columns). */
+export interface HotOrder {
+  uuid: string;
+  dueAt: string | null;
+  rereadAt: string | null;
+  status: string | null;
+  driverStatus: string | null;
+  cancelled: boolean;
+}
+
+/** ZS1: is this order hot and due for a re-read? Pure. */
+export function hotDue(o: HotOrder, now: number): boolean {
+  if (o.cancelled || o.status === "completed" || o.status === "cancelled") return false;
+  if (o.driverStatus === "picked_up") return false;
+  const due = o.dueAt ? Date.parse(o.dueAt) : NaN;
+  if (!Number.isFinite(due) || due < now - HOT_OVERDUE_MS || due > now + HOT_AHEAD_MS) return false;
+  const last = o.rereadAt ? Date.parse(o.rereadAt) : NaN;
+  return !Number.isFinite(last) || now - last >= HOT_EVERY_MS;
+}
+
+/** ZS1: LoadOrder calls made in this cron run, against the per-minute cap. */
+export interface LoadBudget {
+  cap: number;
+  loads: number;
+  /** Re-reads that were due but not made because the cap was reached. */
+  capped: number;
+}
+export const newBudget = (cap = LOADS_PER_RUN_CAP): LoadBudget => ({ cap, loads: 0, capped: 0 });
+export const budgetLeft = (b: LoadBudget) => Math.max(0, b.cap - b.loads);
 
 export interface SeenRow {
   order_uuid: string;
@@ -178,9 +234,13 @@ export interface PollStore {
   getSeen(uuids: string[]): Promise<Map<string, SeenRow>>;
   upsertSeen(rows: SeenRow[]): Promise<void>;
   recordRun(run: PollRunRecord): Promise<void>;
+  /** ZS1: open Zuppler orders due from 1 h ago to 3 h ahead, soonest first. Optional: no hot re-read without it. */
+  hotOrders?(nowMs: number): Promise<HotOrder[]>;
+  /** ZS1: record (zuppler_hot_reads) that these orders were just loaded from Zuppler. */
+  markReread?(uuids: string[], atMs: number): Promise<void>;
 }
 
-export type IngestFn = (uuid: string, opts: { firstSeenVia: FirstSeenVia }) => Promise<ZupplerIngestResult>;
+export type IngestFn = (uuid: string, opts: { firstSeenVia: FirstSeenVia; detectedVia?: DetectedVia }) => Promise<ZupplerIngestResult>;
 
 export interface PollDeps {
   store: PollStore;
@@ -201,10 +261,22 @@ export interface SweepSummary {
   ingestResults: Partial<Record<string, number>>;
 }
 
+export interface HotSummary {
+  /** Hot orders due a re-read across the run's passes (an order counts once per pass). */
+  due: number;
+  read: number;
+  capped: number;
+  results: Partial<Record<string, number>>;
+}
+
 export interface PollSummary {
   mode: PollMode;
   skipped?: "off" | "not_configured" | "running";
   sweeps: SweepSummary[];
+  /** ZS1: the hot re-read (live mode only). */
+  hot?: HotSummary;
+  /** ZS1: LoadOrder calls this run made, against the cap. */
+  loads?: { made: number; cap: number; capped: number };
 }
 
 /** A short, redacted reason for zuppler_poll_runs.error. ZA4 keys alarms off the prefix. */
@@ -215,7 +287,7 @@ export function failureReason(err: unknown): string {
   return `error: ${redact((err as any)?.message ?? String(err))}`;
 }
 
-async function sweep(deps: PollDeps, mode: PollMode, kind: SweepKind, window: { from: Date; to: Date }, mapped: number[]): Promise<SweepSummary> {
+async function sweep(deps: PollDeps, mode: PollMode, kind: SweepKind, window: { from: Date; to: Date }, mapped: number[], budget: LoadBudget = newBudget(), loaded: string[] = []): Promise<SweepSummary> {
   const now = deps.now ?? Date.now;
   const started = now();
   const summary: SweepSummary = { kind, ok: false, error: null, hits: 0, actions: {}, unknownStates: [], ingestResults: {} };
@@ -273,8 +345,12 @@ async function sweep(deps: PollDeps, mode: PollMode, kind: SweepKind, window: { 
       rereads < REREAD_MAX_PER_RECONCILE &&
       rereadDue(h, existing.get(h.uuid) ?? null, prev, now())
     ) {
-      action = "reread";
-      rereads++;
+      // ZS1: a re-read waits for the next reconcile once this run's LoadOrder budget is spent.
+      if (mode === "live" && budgetLeft(budget) === 0) budget.capped++;
+      else {
+        action = "reread";
+        rereads++;
+      }
     }
     summary.actions[action] = (summary.actions[action] ?? 0) + 1;
     if (action === "unmatched") continue; // recorded as a count only (200, metric, no alert)
@@ -288,7 +364,9 @@ async function sweep(deps: PollDeps, mode: PollMode, kind: SweepKind, window: { 
       if (action === "ingest") wouldIngestAt ??= nowIso;
       run.skipped++;
     } else if (acts && mode === "live") {
-      const r = await deps.ingest(h.uuid, { firstSeenVia: "api" });
+      const r = await deps.ingest(h.uuid, { firstSeenVia: "api", detectedVia: kind === "reconcile" ? "reconcile" : "poll" });
+      budget.loads++;
+      loaded.push(h.uuid);
       summary.ingestResults[r.status] = (summary.ingestResults[r.status] ?? 0) + 1;
       lastAction = `${action}:${r.status}`;
       lastActionAt = nowIso;
@@ -328,8 +406,45 @@ async function sweep(deps: PollDeps, mode: PollMode, kind: SweepKind, window: { 
   return summary;
 }
 
+/**
+ * ZS1: one hot pass - re-read the open orders whose last read is over
+ * HOT_EVERY_MS old, soonest due first, within what's left of the budget and
+ * before the deadline. Live mode only (the caller checks).
+ */
+export async function hotPass(deps: PollDeps, budget: LoadBudget, summary: HotSummary, deadline: number): Promise<void> {
+  if (!deps.store.hotOrders) return;
+  const now = deps.now ?? Date.now;
+  const t = now();
+  const due = (await deps.store.hotOrders(t))
+    .filter((o) => hotDue(o, t))
+    .sort((a, b) => Date.parse(a.dueAt ?? "") - Date.parse(b.dueAt ?? ""));
+  summary.due += due.length;
+  const take = due.slice(0, budgetLeft(budget));
+  if (take.length < due.length) {
+    budget.capped += due.length - take.length;
+    summary.capped += due.length - take.length;
+    console.log("zuppler poll: hot re-read capped", JSON.stringify({ due: due.length, reading: take.length, cap: budget.cap, loads: budget.loads }));
+  }
+  const done: string[] = [];
+  for (const o of take) {
+    if (now() > deadline) {
+      summary.capped += take.length - done.length;
+      console.log("zuppler poll: hot re-read stopped at the run deadline", JSON.stringify({ left: take.length - done.length }));
+      break;
+    }
+    const r = await deps.ingest(o.uuid, { firstSeenVia: "api", detectedVia: "poll" });
+    budget.loads++;
+    done.push(o.uuid);
+    summary.read++;
+    summary.results[r.status] = (summary.results[r.status] ?? 0) + 1;
+  }
+  // Stamped even when the read failed, so one broken order is retried on the
+  // same 100 s rhythm rather than on every sweep.
+  if (done.length && deps.store.markReread) await deps.store.markReread(done, now());
+}
+
 /** One cron invocation: up to 3 sweeps ~20 s apart under one lease. */
-export async function runPoll(deps: PollDeps, opts: { maxSweeps?: number; budgetMs?: number; gapMs?: number } = {}): Promise<PollSummary> {
+export async function runPoll(deps: PollDeps, opts: { maxSweeps?: number; budgetMs?: number; gapMs?: number; loadCap?: number; hotDeadlineMs?: number } = {}): Promise<PollSummary> {
   const now = deps.now ?? Date.now;
   const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
   const owner = deps.owner ?? `poll-${Math.random().toString(36).slice(2, 10)}`;
@@ -348,6 +463,9 @@ export async function runPoll(deps: PollDeps, opts: { maxSweeps?: number; budget
   }
 
   const sweeps: SweepSummary[] = [];
+  const loads = newBudget(opts.loadCap ?? LOADS_PER_RUN_CAP);
+  const hot: HotSummary = { due: 0, read: 0, capped: 0, results: {} };
+  const deadline = t0 + (opts.hotDeadlineMs ?? HOT_DEADLINE_MS);
   try {
     const mapped = await deps.store.mappedZupplerIds();
     let reconciled = false;
@@ -358,22 +476,37 @@ export async function runPoll(deps: PollDeps, opts: { maxSweeps?: number; budget
       }
       const state = await deps.store.getState();
       const startedLive = now();
-      const live = await sweep(deps, mode, "live", liveWindow(startedLive, state.liveHighWater), mapped);
+      const loaded: string[] = [];
+      const live = await sweep(deps, mode, "live", liveWindow(startedLive, state.liveHighWater), mapped, loads, loaded);
       sweeps.push(live);
       if (live.ok) await deps.store.setHighWater(startedLive);
 
       if (!reconciled && reconcileDue(now(), state.lastReconcileAt)) {
         reconciled = true;
         const startedRec = now();
-        const rec = await sweep(deps, mode, "reconcile", reconcileWindow(startedRec), mapped);
+        const rec = await sweep(deps, mode, "reconcile", reconcileWindow(startedRec), mapped, loads, loaded);
         sweeps.push(rec);
         if (rec.ok) await deps.store.setReconciled(startedRec);
+      }
+
+      // ZS1: orders the sweeps just loaded count as read; then the hot pass.
+      if (mode === "live") {
+        if (loaded.length && deps.store.markReread) await deps.store.markReread(loaded, now());
+        try {
+          await hotPass(deps, loads, hot, deadline);
+        } catch (err) {
+          console.error("zuppler poll: hot re-read failed -", failureReason(err));
+        }
       }
     }
   } finally {
     await deps.store.releaseLease(owner).catch(() => undefined);
   }
-  return { mode, sweeps };
+  return {
+    mode,
+    sweeps,
+    ...(mode === "live" ? { hot, loads: { made: loads.loads, cap: loads.cap, capped: loads.capped } } : {}),
+  };
 }
 
 // ---------------------------------------------------------------------------

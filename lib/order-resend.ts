@@ -41,7 +41,12 @@ export interface ResendResult {
  */
 export type ResendMode = { kind: "resend" } | { kind: "update"; summary: string[] };
 
-export async function resendOrder(order: Record<string, any>, actor: string, mode: ResendMode = { kind: "resend" }): Promise<ResendResult> {
+/**
+ * `opts.origin` (ZS1): who is sending it - "crm" (default; queued_by
+ * reprint:update:crm:<actor>) or "zuppler" for a change made in Zuppler
+ * (reprint:update:zuppler).
+ */
+export async function resendOrder(order: Record<string, any>, actor: string, mode: ResendMode = { kind: "resend" }, opts: { origin?: "crm" | "zuppler" } = {}): Promise<ResendResult> {
   const admin = supabaseAdmin();
   const { data: r } = await admin
     .from("restaurants")
@@ -59,7 +64,8 @@ export async function resendOrder(order: Record<string, any>, actor: string, mod
     app_expected: r?.app_expected ?? null,
     hasActivePrinter: (devices?.length ?? 0) > 0,
   });
-  const by = mode.kind === "update" ? updateBy(`crm:${actor}`) : resendBy(`crm:${actor}`);
+  const who = opts.origin === "zuppler" ? "zuppler" : `crm:${actor}`;
+  const by = mode.kind === "update" ? updateBy(who) : resendBy(who);
   const channels: ResendChannelResult[] = [];
 
   for (const d of destinations) {

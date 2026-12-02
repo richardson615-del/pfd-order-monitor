@@ -85,4 +85,12 @@ export interface Order {
   customer_changed_fields?: string[] | null;
   /** 069: when somebody at the restaurant tapped the "Customer details changed" banner. */
   customer_change_seen_at?: string | null;
+  /** 075 (ZS1): an item, option or due-time change reached the kitchen at this time; null = never. */
+  order_changed_at?: string | null;
+  /** 075: the lines the UPDATED slip led with. */
+  order_change_summary?: string[] | null;
+  /** 075: when somebody at the restaurant tapped the "Order changed" bar. */
+  order_change_seen_at?: string | null;
+  /** 075: newest revision number (0 = never changed). */
+  revision?: number | null;
 }

@@ -8,6 +8,7 @@ import { RUNNING_LATE_STEPS, isReady, readyChoices, runningLateMinutes } from "@
 import { displayOrderNo } from "@/lib/order-label";
 import { centsLabel, restaurantSaleCents } from "@/lib/sales";
 import CustomerChangedBanner from "./CustomerChangedBanner";
+import OrderChangedBanner from "./OrderChangedBanner";
 
 /**
  * One order in the kitchen list.
@@ -58,6 +59,7 @@ export default function OrderCard({
   onRetime,
   onPickedUp,
   onCustomerSeen,
+  onChangeSeen,
 }: {
   order: Order;
   now: number;
@@ -72,6 +74,8 @@ export default function OrderCard({
   onPickedUp?: (order: Order) => void;
   /** ED3: the "Customer details changed" bar was tapped. */
   onCustomerSeen?: (order: Order) => void;
+  /** ZS1: the "Order changed" bar was tapped (stops the ring). */
+  onChangeSeen?: (order: Order) => void;
 }) {
   const preselected = acceptMinutes ?? prepMinutes;
   const flag = orderFlag(order);
@@ -94,6 +98,7 @@ export default function OrderCard({
     <div
       className={`card ${tone}${order.status === "cancelled" ? " cancelled" : ""}${waiting ? " unopened" : ""}${cd ? ` counting ${cd.phase}` : ""}${scheduled ? " scheduled" : ""}`}
     >
+      <OrderChangedBanner order={order} timezone={timezone} onSeen={onChangeSeen} />
       <CustomerChangedBanner order={order} timezone={timezone} onSeen={onCustomerSeen} />
       <Link href={`/order/${order.id}`} className="card-body">
         <div className="card-top">

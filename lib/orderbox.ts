@@ -453,3 +453,29 @@ export function printerStatusText(s: string | null | undefined): string | null {
 /** The order box names itself in printer_name ("PFD Eatabit 1.1.0 Order Box"), so a CRM reader and health can tell it apart. */
 export const ORDER_BOX_SUFFIX = "Order Box";
 export const isOrderBoxPrinterName = (n: string | null | undefined): boolean => (n ?? "").endsWith(ORDER_BOX_SUFFIX);
+
+/** The first Eatabit firmware that acknowledges orders with its PRINT button and reports paper (2026-12-02). */
+export const EATABIT_BOX_CHANNEL_VERSION = "2.10.0";
+
+const versionParts = (v: string): number[] => v.split(".").map((x) => parseInt(x, 10) || 0);
+function versionAtLeast(v: string, min: string): boolean {
+  const a = versionParts(v), b = versionParts(min);
+  for (let i = 0; i < Math.max(a.length, b.length); i++) {
+    if ((a[i] ?? 0) !== (b[i] ?? 0)) return (a[i] ?? 0) > (b[i] ?? 0);
+  }
+  return true;
+}
+
+/**
+ * Which devices talk to /api/print/box: the order box, and PFD-flashed
+ * Eatabits from 2.10.0 on (printer_name "PFD Eatabit 2.10.0"). Those are
+ * the restaurants health watches for "nobody acknowledged the order" and
+ * the devices whose paper status and remote tools the CRM shows. Null for
+ * everything else (Epson printers, older Eatabit firmware).
+ */
+export function boxChannelKind(printerName: string | null | undefined): "orderbox" | "eatabit" | null {
+  const n = printerName ?? "";
+  if (isOrderBoxPrinterName(n)) return "orderbox";
+  const v = n.match(/^PFD Eatabit ([0-9][0-9.]*)/)?.[1];
+  return v && versionAtLeast(v, EATABIT_BOX_CHANNEL_VERSION) ? "eatabit" : null;
+}

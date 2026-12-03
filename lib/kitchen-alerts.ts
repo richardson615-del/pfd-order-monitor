@@ -59,7 +59,7 @@ const KITCHEN_WORDS: Record<string, Words> = {
   }),
   // 066: the order box's paper sensor.
   printer_paper: (i) => ({
-    title: "Printer " + i.title.replace(/^Order box /, "").replace(/: [^:]*$/, ""),
+    title: i.title.replace(/: [^:]*$/, ""),
     detail: i.severity === "warning" ? "Have a new roll of paper ready." : "Fix the printer now - the next order will not print until you do.",
   }),
   restaurant_no_app_device: () => ({

@@ -12,6 +12,7 @@ import {
   decodeShot,
   encodeShot,
   isOrderBoxPrinterName,
+  boxChannelKind,
   orderLine,
   parseBoxCommand,
   parseBoxRequest,
@@ -219,7 +220,7 @@ test("health: an order nobody tapped GOT IT on is called out as the box's", () =
   snap.unacceptedOrders = [{ id: "o1", order_number: "12", restaurant_id: "r1", restaurant_name: "Joe's", received_at: new Date(NOW.getTime() - 5 * 60_000).toISOString(), due_time: null, on_box: true }];
   const issues = evaluateHealth(snap, NOW) as any[];
   const i = issues.find((x) => x.key === "order_unaccepted:o1");
-  assert.ok(i && i.severity === "critical" && /GOT IT on the order box/.test(i.detail));
+  assert.ok(i && i.severity === "critical" && /acknowledged it on the printer/.test(i.detail));
 });
 
 // --- a whole session against an in-memory database --------------------------------
@@ -335,6 +336,7 @@ test("session: sync lists today's real orders with the restaurant's state", asyn
   assert.equal(val(r.body, "unread"), "1");
   assert.equal(val(r.body, "promo"), "Try the brisket");
   assert.match(val(r.body, "today")!, /^2\|4850\|2425\|/);
+  assert.equal(val(r.body, "close"), "0", "no hours on file: no close time");
   const os = lines(r.body).filter((l) => l.startsWith("o="));
   assert.equal(os.length, 2, "no test order, no other restaurant's order");
   assert.match(lines(r.body).find((l) => l.startsWith("msg="))!, /\|0\|Forrest\|Driver is 5 min out$/);
@@ -487,6 +489,29 @@ test("session: the CRM's driver push writes only when it changed", async () => {
   assert.deepEqual([f[8], f[9], f[10]], ["Mike", "at_pickup", String(Date.parse(push.etaAt) / 1000)]);
   assert.deepEqual(await box.setOrderDriver(O1, { clear: true }), { changed: true });
   assert.equal(db.tables.orders.find((x) => x.id === O1)!.driver_name, null);
+});
+
+test("box channel: the order box and Eatabit 2.10+, nothing older", () => {
+  assert.equal(boxChannelKind("PFD Eatabit 1.1.2 Order Box"), "orderbox");
+  assert.equal(boxChannelKind("PFD Eatabit 2.10.0"), "eatabit");
+  assert.equal(boxChannelKind("PFD Eatabit 2.11.3"), "eatabit");
+  assert.equal(boxChannelKind("PFD Eatabit 3.0.0"), "eatabit");
+  assert.equal(boxChannelKind("PFD Eatabit 2.9.1"), null);
+  assert.equal(boxChannelKind("PFD Eatabit"), null);
+  assert.equal(boxChannelKind("TM-m30III"), null);
+  assert.equal(boxChannelKind(null), null);
+});
+
+test("session: sync gives today's close when the restaurant is open", async () => {
+  const db = session();
+  const now = new Date();
+  const day = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"];
+  // open all day, closing at 23:59 local, every day
+  const hours = Object.fromEntries(day.map((d) => [d, [{ open: "00:00", close: "23:59" }]]));
+  db.tables.restaurant_profiles.push({ restaurant_id: R, hours });
+  const dev = (await box.findBoxDevice("PFD-KEY"))!;
+  const close = Number(val((await box.boxSync(dev)).body, "close"));
+  assert.ok(close > now.getTime() / 1000 && close - now.getTime() / 1000 < 24 * 3600, "a close later today");
 });
 
 Promise.all(pending).then(() => {

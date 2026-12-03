@@ -102,7 +102,7 @@ export async function boxSync(device: BoxDevice, now = Date.now()): Promise<BoxR
   const zone = r.timezone ?? DEFAULT_ZONE;
   const since = new Date(now - 30 * 60 * 60_000).toISOString();
 
-  const [ordersRes, msgRes, unreadRes] = await Promise.all([
+  const [ordersRes, msgRes, unreadRes, profileRes] = await Promise.all([
     admin.from("orders").select(BOX_ORDER_SELECT).eq("restaurant_id", device.restaurant_id).gte("received_at", since).neq("source", "test").order("received_at", { ascending: false }).limit(200),
     admin
       .from("restaurant_messages")
@@ -112,6 +112,7 @@ export async function boxSync(device: BoxDevice, now = Date.now()): Promise<BoxR
       .order("created_at", { ascending: false })
       .limit(SYNC_MESSAGE_LIMIT),
     admin.from("restaurant_messages").select("id", { count: "exact", head: true }).eq("restaurant_id", device.restaurant_id).eq("direction", "to_restaurant").is("read_at", null),
+    admin.from("restaurant_profiles").select("hours").eq("restaurant_id", device.restaurant_id).maybeSingle(),
   ]);
   if (ordersRes.error) return fail(500, "Could not read orders");
 
@@ -131,6 +132,9 @@ export async function boxSync(device: BoxDevice, now = Date.now()): Promise<BoxR
     ["unread", unreadRes.count ?? 0],
     ["today", `${summary.orders}|${summary.salesCents}|${summary.avgCents}|${summary.topItem}`],
     ["promo", boxText(r.box_promo ?? "", 120)],
+    // When today's open hours end (epoch), 0 when closed now or no hours on file.
+    // Eatabit 2.10 prints its end-of-day slip after this passes.
+    ["close", epochOf(nextCloseAt((profileRes as any)?.data?.hours, new Date(now), zone)?.toISOString() ?? null)],
   ];
   if (command) pairs.push(["cmd", command]);
   for (const m of msgRes.data ?? []) pairs.push(["msg", `${epochOf(m.created_at)}|${m.read_at ? 1 : 0}|${boxText(m.author ?? "PFD", 24)}|${boxText(m.body, 160)}`]);

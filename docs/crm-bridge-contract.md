@@ -2328,3 +2328,12 @@ Form fields `ID=<key>&Action=<action>`. Reply: `key=value` lines, `ok=1|0` first
 | Shot | W, H in the query; RLE RGB565 body | Screenshot |
 
 `o=` fields: `id|number|source|type|status|accepted|ready_by|ready_at|driver|driver_status|driver_eta|denied|customer|items|received|due` (times are epoch seconds, 0 = none).
+
+### Eatabit 2.10 on the box channel (2026-12-02)
+
+PFD-flashed Eatabits from firmware 2.10.0 (`printer_name` "PFD Eatabit 2.10.0" or later) use the same `/api/print/box` endpoint: PRINT acknowledges the order (`Ack`), holding PRINT on an order marks it `Ready`, the box reports paper (`Health`) and takes `reboot` and `reprint` commands (not `screenshot`: there is no frame buffer). `lib/orderbox.ts` `boxChannelKind(printer_name)` returns `"orderbox"`, `"eatabit"` or null, and health and the CRM device list use it:
+
+- `order_unaccepted` covers restaurants with an active order box **or** Eatabit 2.10+.
+- `printer_paper` covers both.
+- `GET /api/crm/devices` `order_box` is set for both and gains `kind: "orderbox" | "eatabit"`.
+- Sync adds `close=<epoch>`: when today's open hours end, 0 when closed or no hours on file. Eatabit 2.10 prints its end-of-day slip once that time passes.

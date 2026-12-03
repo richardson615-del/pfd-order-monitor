@@ -77,4 +77,5 @@ export const EXPECTED_MIGRATIONS: readonly string[] = [
   "074_zuppler_auto_promote.sql",
   "075_order_revisions.sql",
   "076_zuppler_writeback.sql",
+  "077_doordash_source.sql",
 ];

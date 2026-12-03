@@ -29,12 +29,13 @@ export const PHONE_PAYMENT_TYPES = ["cash", "card", "house", "marketplace"] as c
  * "ubereats" (2026-10-25, migration 053) is an Uber Eats Marketplace order
  * the CRM received from Uber and relays to the kitchen. A marketplace order
  * is always paid ("marketplace" / "paid"): the customer paid Uber, and the
- * restaurant must never collect.
+ * restaurant must never collect. "doordash" (2026-12-03, migration 077) is
+ * the same for a DoorDash Marketplace order.
  */
-export const CRM_ORDER_SOURCES = ["phone", "ubereats"] as const;
+export const CRM_ORDER_SOURCES = ["phone", "ubereats", "doordash"] as const;
 export type CrmOrderSource = (typeof CRM_ORDER_SOURCES)[number];
-export const MARKETPLACE_SOURCES: ReadonlySet<string> = new Set(["ubereats"]);
-const MARKETPLACE_LABEL: Record<string, string> = { ubereats: "UBER EATS" };
+export const MARKETPLACE_SOURCES: ReadonlySet<string> = new Set(["ubereats", "doordash"]);
+const MARKETPLACE_LABEL: Record<string, string> = { ubereats: "UBER EATS", doordash: "DOORDASH" };
 export const PHONE_PAYMENT_STATUSES = ["paid", "due"] as const;
 
 export type PhoneOrderType = (typeof PHONE_ORDER_TYPES)[number];
@@ -176,7 +177,7 @@ export function parsePhoneOrder(body: unknown): PhoneOrderParse {
   }
   const b = body as Record<string, unknown>;
 
-  if (!CRM_ORDER_SOURCES.includes(b.source as CrmOrderSource)) return fail("invalid_source", "source must be 'phone' or 'ubereats'");
+  if (!CRM_ORDER_SOURCES.includes(b.source as CrmOrderSource)) return fail("invalid_source", "source must be 'phone', 'ubereats' or 'doordash'");
   const source = b.source as CrmOrderSource;
   const marketplace = MARKETPLACE_SOURCES.has(source);
 

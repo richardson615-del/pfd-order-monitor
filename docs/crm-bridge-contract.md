@@ -1068,7 +1068,7 @@ have it. Additive; no existing field changed. Rules: `lib/order-arrival.ts`.
     a source `zuppler` row), and every source `email` order;
   - `backfill` - `ingested_via` set;
   - `crm` - `phone` / `test`;
-  - otherwise the source (`ezcater`, `ubereats`); the CRM prints any other
+  - otherwise the source (`ezcater`, `ubereats`, `doordash`); the CRM prints any other
     value as "from <via>".
 - `webhook_at` / `webhook_status` - the first `webhook_receipts` row for this
   order (`order_uuid` = `external_id`, or `order_id` = `id`), any status, and
@@ -1237,8 +1237,8 @@ always meant. The order then shows in `GET /api/crm/orders` with
 
 - `restaurant_id` — **either id** (Standing rules); `crm_restaurant_id` is
   accepted as an alias. Unknown to both columns → 422 `restaurant_not_found`.
-- `source` — `"phone"`, or `"ubereats"` for a marketplace order the CRM
-  relays (below).
+- `source` — `"phone"`, or `"ubereats"` / `"doordash"` for a marketplace
+  order the CRM relays (below).
 - `external_id` — the CRM's `phone_orders.id`; with `source`, the
   **idempotency key** (1–128 chars of `[A-Za-z0-9._:-]`).
 - `order_number` — optional, 1–20 letters/digits/dashes, what the ticket
@@ -1394,6 +1394,13 @@ with `source: "ubereats"`:
   takes **any source**, Zuppler included.
 - `POST /api/crm/orders/:id/actions` `cancel` accepts a `ubereats` order as
   it does a phone order (the CRM cancels it when Uber does).
+
+**DoorDash orders (migration 077, 2026-12-03).** The same contract as Uber
+Eats with `source: "doordash"`: `external_id` is DoorDash's order id,
+`payment` must be `{ "type": "marketplace", "status": "paid" }`, the ticket
+line is `PAID - DOORDASH`, `cancel` accepts a `doordash` order, the order box
+can deny one (`kitchen_denied` on the feed, as for Uber), and sales reports
+label the channel "DoorDash".
 - The CRM's payout engine does not pay these out until a payout rule is
   set (`unsupported_source`).
 

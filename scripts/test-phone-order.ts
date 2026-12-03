@@ -95,7 +95,7 @@ test("either id is accepted: restaurant_id or crm_restaurant_id, resolved by the
   bad({ restaurant_id: undefined }, "restaurant_required");
 });
 
-test("source must be 'phone' or 'ubereats' - this route is not a second Zuppler webhook", () => {
+test("source must be 'phone', 'ubereats' or 'doordash' - this route is not a second Zuppler webhook", () => {
   bad({ source: "zuppler" }, "invalid_source");
   bad({ source: "ezcater" }, "invalid_source");
   bad({ source: undefined }, "invalid_source");
@@ -401,7 +401,7 @@ test("the route answers 200 on an honest retry, 409 on a changed payload or a ta
 
 test("ingestOrder treats a phone repeat as a repeat, not a Zuppler-style amendment", () => {
   const canonical = src("lib/canonical.ts");
-  assert.ok(canonical.includes('source: "email" | "zuppler" | "test" | "phone" | "ezcater" | "ubereats"'));
+  assert.ok(canonical.includes('source: "email" | "zuppler" | "test" | "phone" | "ezcater" | "ubereats" | "doordash"'));
   assert.ok(canonical.includes('if (input.source !== "zuppler") {'), "only Zuppler amends");
   assert.ok(canonical.includes("surcharge: input.surcharge ?? null"), "the surcharge is written");
 });
@@ -414,6 +414,26 @@ test("migration 042 admits 'phone' and adds the surcharge column; the detail and
   assert.ok(src("app/api/crm/orders/[id]/route.ts").includes("surcharge: num(row.surcharge)"));
   const acct = src("app/api/crm/accounting/orders/route.ts");
   assert.ok(acct.includes("surcharge: num(o.surcharge)") && acct.includes("surcharge: sum((r) => r.money.surcharge)"));
+});
+
+test("a paid DoorDash order parses, keeps its source, and the ticket says PAID - DOORDASH", () => {
+  const r = parseUber({ source: "doordash", external_id: "dd-4f6c1e2a-77b0", order_number: "DD-1E2A77", actor: "doordash", notes: "Dasher picks up" });
+  assert.ok(r.ok, r.ok ? "" : `${r.code}: ${r.error}`);
+  if (!r.ok) return;
+  assert.equal(r.order.source, "doordash");
+  const line = tenderLine(r.order.payment, r.order.money.total, r.order.source);
+  assert.equal(line, "PAID - DOORDASH");
+  assert.match(line, TENDER_LINE_RE, "printed bold as an instruction");
+  const c = phoneOrderToCanonical(r.order, { id: "r1", name: "Willie Mae's" }, { fingerprint: "f" });
+  assert.equal(c.source, "doordash");
+  assert.equal(c.paymentType, "PAID - DOORDASH");
+  // A DoorDash order is always paid: cash or an unpaid status is refused like Uber's.
+  assert.equal(parseUber({ source: "doordash", payment: { type: "cash", status: "due", cash_due: 43.9 } }).ok, false);
+});
+
+test("migration 077 admits 'doordash'", () => {
+  assert.match(src("db/migrations/077_doordash_source.sql"), /check \(source in \('email', 'zuppler', 'test', 'phone', 'ezcater', 'ubereats', 'doordash'\)\)/);
+  assert.ok(src("lib/expected-migrations.ts").includes('"077_doordash_source.sql"'));
 });
 
 test("migration 053 admits 'ubereats' and the route keys idempotency on the order's own source", () => {

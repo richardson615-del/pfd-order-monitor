@@ -97,6 +97,7 @@ test("channel and payment labels a restaurant reads", () => {
   // A restaurant never sees the name, including on a row stored before the change.
   assert.equal(paymentLabel("ezCater (prepaid)"), "Catering (prepaid)");
   assert.equal(channelLabel("ubereats"), "Uber Eats");
+  assert.equal(channelLabel("doordash"), "DoorDash");
   assert.equal(channelLabel(null), "Other");
   assert.equal(paymentLabel("credit_card"), "Card");
   assert.equal(paymentLabel("Braintree"), "Card");

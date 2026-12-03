@@ -118,7 +118,7 @@ export async function GET(req: NextRequest) {
 
 /**
  * POST /api/crm/orders - a phone order taken in the CRM (O1, 2026-09-18),
- * or a marketplace order the CRM relays (`source: 'ubereats'`, 2026-10-25).
+ * or a marketplace order the CRM relays (`source: 'ubereats'`, 2026-10-25; `source: 'doordash'`, 2026-12-03).
  *
  * Body: lib/phone-order.ts parsePhoneOrder(). The order is stored with
  * `source: 'phone'` through the same ingestOrder() every Zuppler order goes

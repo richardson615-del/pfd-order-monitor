@@ -184,6 +184,8 @@ export function channelLabel(source: Order["source"] | null | undefined): string
       return "Catering";
     case "ubereats":
       return "Uber Eats";
+    case "doordash":
+      return "DoorDash";
     default:
       return "Other";
   }

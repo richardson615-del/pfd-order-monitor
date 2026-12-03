@@ -231,11 +231,11 @@ async function retime(device: BoxDevice, order: NonNullable<Awaited<ReturnType<t
   return ok([["ready_by", epochOf(data.ready_by)]]);
 }
 
-/** Deny an Uber Eats order. The CRM reads kitchen_denied_at from the feed and refuses it with Uber. */
+/** Deny an Uber Eats or DoorDash order. The CRM reads kitchen_denied_at from the feed and refuses it with the marketplace. */
 export async function boxDeny(device: BoxDevice, orderId: string, code: string): Promise<BoxResult> {
   const order = await boxOrder(device, orderId);
   if (!order) return fail(404, "Order not found");
-  if (order.source !== "ubereats") return fail(409, "Only Uber Eats orders can be denied here. Call dispatch.");
+  if (order.source !== "ubereats" && order.source !== "doordash") return fail(409, "Only Uber Eats and DoorDash orders can be denied here. Call dispatch.");
   if (order.accepted_at) return fail(409, "Already accepted - call dispatch to cancel");
   if (order.status === "cancelled") return ok([["already", 1]]);
   const { error } = await adminOf()

@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { randomBytes } from "crypto";
 import { supabaseAdmin } from "@/lib/supabase-server";
-import { isOrderBoxPrinterName } from "@/lib/orderbox";
+import { boxChannelKind } from "@/lib/orderbox";
 import { authorizeCrmWrite } from "@/lib/crm-auth";
 import { DEFAULT_THRESHOLDS } from "@/lib/health";
 import { markPrinterExpected, resolveOrCreateRestaurant } from "@/lib/restaurant-resolve";
@@ -66,8 +66,10 @@ export async function GET(req: NextRequest) {
           ? { id: d.restaurants.id, name: d.restaurants.name }
           : null,
         // 066: PFD's touchscreen order box only (null for every other device).
-        order_box: isOrderBoxPrinterName(d.printer_name)
+        // 066: devices on the box channel (order box, Eatabit 2.10+); kind says which.
+        order_box: boxChannelKind(d.printer_name)
           ? {
+              kind: boxChannelKind(d.printer_name),
               printer_status: d.printer_status ?? null,
               printer_status_at: d.printer_status_at ?? null,
               link: d.box_link ?? null,

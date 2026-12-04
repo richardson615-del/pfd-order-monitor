@@ -14,6 +14,7 @@ import {
   isOrderBoxPrinterName,
   boxChannelKind,
   orderLine,
+  orderItemLines,
   parseBoxCommand,
   parseBoxRequest,
   parseDriverPush,
@@ -75,9 +76,11 @@ const row = (o: Partial<BoxOrderRow> = {}): BoxOrderRow => ({
   ...o,
 });
 
-test("an order line has sixteen fields in the documented order", () => {
+test("an order line has seventeen fields in the documented order (the 17th, total cents, is for 1.2)", () => {
   const f = orderLine(row({ accepted_at: "2026-11-25T18:01:00Z", ready_by: "2026-11-25T18:21:00Z", driver_name: "Mike Jones", driver_status: "assigned", driver_eta_at: "2026-11-25T18:15:00Z" })).split("|");
-  assert.equal(f.length, 16);
+  assert.equal(f.length, 17);
+  assert.equal(f[16], "0", "no total on file");
+  assert.equal(orderLine(row({ items_total: "38.40" })).split("|")[16], "3840");
   assert.equal(f[1], "12", "the ticket number, not the order number");
   assert.equal(f[5], "1");
   assert.equal(f[6], String(Date.parse("2026-11-25T18:21:00Z") / 1000));
@@ -86,6 +89,16 @@ test("an order line has sixteen fields in the documented order", () => {
   assert.equal(f[12], "Dana", "first name only");
   assert.equal(f[13], "2");
   assert.equal(orderLine(row({ ticket_no: null })).split("|")[1], "Z-1001");
+});
+
+test("item lines: name, then options and note joined; capped per order", () => {
+  const id = "00000000-0000-0000-0000-000000000001";
+  assert.deepEqual(orderItemLines({ id, items: [{ name: "Brisket Plate", modifiers: ["Mac", "Slaw"], note: "No onion" }, { name: "Tea" }, null, { name: " " }] }), [
+    `${id}|Brisket Plate|Mac, Slaw, No onion`,
+    `${id}|Tea|`,
+  ]);
+  assert.equal(orderItemLines({ id, items: Array.from({ length: 12 }, (_, i) => ({ name: `I${i}` })) }).length, 8);
+  assert.deepEqual(orderItemLines({ id, items: "x" }), []);
 });
 
 // --- today's numbers -------------------------------------------------------------
@@ -347,6 +360,7 @@ test("session: sync lists today's real orders with the restaurant's state", asyn
   assert.equal(val(r.body, "promo"), "Try the brisket");
   assert.match(val(r.body, "today")!, /^2\|4850\|2425\|/);
   assert.equal(val(r.body, "close"), "0", "no hours on file: no close time");
+  assert.ok(r.body.includes("\noi=aaaaaaaa-0000-4000-8000-000000000001|Burger|"), "open orders carry their items");
   const os = lines(r.body).filter((l) => l.startsWith("o="));
   assert.equal(os.length, 2, "no test order, no other restaurant's order");
   assert.match(lines(r.body).find((l) => l.startsWith("msg="))!, /\|0\|Forrest\|Driver is 5 min out$/);

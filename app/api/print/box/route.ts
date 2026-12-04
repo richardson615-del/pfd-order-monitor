@@ -7,6 +7,8 @@ import {
   boxDone,
   boxHealth,
   boxItem86,
+  boxPrice,
+  boxStatsReply,
   boxLate,
   boxMenu,
   boxMessage,
@@ -65,7 +67,9 @@ export async function POST(req: NextRequest) {
       case "Msg": return text(await boxMessage(device, r.key, r.orderId));
       case "Read": return text(await boxRead(device));
       case "Menu": return text(await boxMenu(device));
-      case "Item86": return text(await boxItem86(device, r.ref, r.soldOut));
+      case "Item86": return text(await boxItem86(device, r.ref, r.soldOut, r.hide));
+      case "Price": return text(await boxPrice(device, r.ref, r.cents));
+      case "Stats": return text(await boxStatsReply(device, r.days));
       case "Deny": return text(await boxDeny(device, r.orderId, r.code));
       case "Health": return text(await boxHealth(device, r.printer, r.link));
       case "Done": return text(await boxDone(device, r.command, r.result));

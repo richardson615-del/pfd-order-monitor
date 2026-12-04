@@ -19,6 +19,7 @@ import {
   parseDriverPush,
   printerStatusText,
   todaySummary,
+  boxStats,
   type BoxOrderRow,
 } from "@/lib/orderbox";
 import { eatabitPrinterName, isEatabitPrinterName, isTextOnlyPrinter } from "@/lib/printers/text-only";
@@ -122,7 +123,16 @@ test("requests parse, and anything off is refused with a reason", () => {
   assert.equal(parseBoxRequest(form({ Action: "Msg", Kind: "call_me", Order: "x" })).ok, false);
   assert.deepEqual(parseBoxRequest(form({ Action: "Msg", Kind: "wheres_driver" })), { ok: true, req: { action: "Msg", key: "wheres_driver", orderId: null } });
   assert.equal(parseBoxRequest(form({ Action: "Item86", Ref: "bad ref!", Out: "1" })).ok, false);
-  assert.deepEqual(parseBoxRequest(form({ Action: "Item86", Ref: "itm_9", Out: "1" })), { ok: true, req: { action: "Item86", ref: "itm_9", soldOut: true } });
+  assert.deepEqual(parseBoxRequest(form({ Action: "Item86", Ref: "itm_9", Out: "1" })), { ok: true, req: { action: "Item86", ref: "itm_9", soldOut: true, hide: false } });
+  assert.deepEqual(parseBoxRequest(form({ Action: "Item86", Ref: "itm_9", Out: "1", For: "off" })), { ok: true, req: { action: "Item86", ref: "itm_9", soldOut: true, hide: true } });
+  assert.equal(parseBoxRequest(form({ Action: "Item86", Ref: "itm_9", Out: "1", For: "week" })).ok, false);
+  assert.deepEqual(parseBoxRequest(form({ Action: "Price", Ref: "itm_9", Cents: "1749" })), { ok: true, req: { action: "Price", ref: "itm_9", cents: 1749 } });
+  assert.equal(parseBoxRequest(form({ Action: "Price", Ref: "itm_9", Cents: "0" })).ok, false);
+  assert.equal(parseBoxRequest(form({ Action: "Price", Ref: "itm_9", Cents: "99901" })).ok, false);
+  assert.equal(parseBoxRequest(form({ Action: "Price", Ref: "itm_9", Cents: "17.49" })).ok, false, "cents, not dollars");
+  assert.deepEqual(parseBoxRequest(form({ Action: "Stats" })), { ok: true, req: { action: "Stats", days: 1 } });
+  assert.deepEqual(parseBoxRequest(form({ Action: "Stats", Days: "7" })), { ok: true, req: { action: "Stats", days: 7 } });
+  assert.equal(parseBoxRequest(form({ Action: "Stats", Days: "30" })).ok, false);
   assert.equal(parseBoxRequest(form({ Action: "Deny", Order: OID, Code: "BORED" })).ok, false);
   assert.deepEqual(parseBoxRequest(form({ Action: "Health", Printer: "paper_low", Link: "backup" })), { ok: true, req: { action: "Health", printer: "paper_low", link: "backup" } });
   assert.equal(parseBoxRequest(form({ Action: "Health", Printer: "on fire" })).ok, false);
@@ -454,6 +464,57 @@ test("session: 86 lists the menu and sends a sold-out change", async () => {
   assert.equal(msg.menu_changes.changes[0].action, "sold_out");
   assert.equal(val((await box.boxMenu(dev)).body, "item"), "itm_1|1|1|Brisket Plate", "now pending");
   assert.equal((await box.boxItem86(dev, "itm_nope", true)).status, 400);
+});
+
+test("session: the menu carries prices; a price change and a hide go the tablet's way", async () => {
+  const db = session();
+  const dev = (await box.findBoxDevice("PFD-KEY"))!;
+  assert.equal(val((await box.boxMenu(dev)).body, "price"), "itm_1|1500|0");
+  assert.equal(val((await box.boxPrice(dev, "itm_1", 1749)).body, "ok"), "1");
+  const msg = db.tables.restaurant_messages.find((x) => x.kind === "menu_change")!;
+  assert.deepEqual(msg.menu_changes.lines, ["price #itm_1 = 17.49"]);
+  assert.equal(msg.body, "Brisket Plate: $15.00 to $17.49");
+  assert.equal(val((await box.boxMenu(dev)).body, "price"), "itm_1|1500|1749", "pending price shows");
+  assert.equal((await box.boxPrice(dev, "itm_1", 1500)).status, 400, "same price is refused");
+  await box.boxItem86(dev, "itm_1", true, true);
+  const hide = db.tables.restaurant_messages.filter((x) => x.kind === "menu_change").at(-1)!;
+  assert.equal(hide.menu_changes.changes[0].until, null, "hidden until someone turns it back on");
+});
+
+test("Stats: today vs last week, ready time, on time, bars, top items", () => {
+  const zone = "America/Chicago";
+  const now = Date.parse("2026-12-03T18:30:00-06:00");
+  const at = (iso: string) => new Date(Date.parse(iso)).toISOString();
+  const row = (recv: string, o: Partial<import("@/lib/orderbox").StatsRow> = {}) => ({
+    source: "zuppler", status: "completed", items_total: "20.00", items: [{ name: "Brisket Plate" }],
+    received_at: at(recv), accepted_at: null, ready_at: null, ready_by: null, ...o,
+  });
+  const rows = [
+    row("2026-12-03T11:10:00-06:00", { accepted_at: at("2026-12-03T11:11:00-06:00"), ready_at: at("2026-12-03T11:25:00-06:00"), ready_by: at("2026-12-03T11:30:00-06:00") }),
+    row("2026-12-03T18:05:00-06:00", { items_total: "30.00", items: [{ name: "2x Wings" }, { name: "Brisket Plate" }], accepted_at: at("2026-12-03T18:06:00-06:00"), ready_at: at("2026-12-03T18:30:00-06:00"), ready_by: at("2026-12-03T18:21:00-06:00") }),
+    row("2026-12-03T18:15:00-06:00", { status: "cancelled" }),
+    row("2026-12-03T18:16:00-06:00", { source: "test" }),
+    row("2026-11-26T12:00:00-06:00", { items_total: "10.00" }),
+    row("2026-11-26T19:00:00-06:00", { items_total: "99.00" }), // after 6:30 pm last week: not counted
+  ];
+  const r = boxStats(rows, now, zone, 1);
+  const get = (k: string) => r.filter(([kk]) => kk === k).map(([, v]) => v);
+  assert.deepEqual(get("stats"), ["1|2|5000|2500|19|50"]);
+  assert.deepEqual(get("prev"), ["1|1000"]);
+  const bars = get("bar");
+  assert.equal(bars[0], "11a|1");
+  assert.equal(bars.at(-1), "6p|1");
+  assert.equal(bars.length, 8);
+  assert.deepEqual(get("top"), ["2|Brisket Plate", "1|Wings"]);
+  const week = boxStats(rows, now, zone, 7);
+  const wget = (k: string) => week.filter(([kk]) => kk === k).map(([, v]) => v);
+  assert.deepEqual(wget("stats"), ["7|2|5000|2500|19|50"]);
+  assert.deepEqual(wget("prev"), ["2|10900"], "Nov 26 is in the seven days before");
+  assert.equal(wget("bar").length, 7);
+  assert.equal(wget("bar").at(-1), "Thu|2");
+  const empty = boxStats([], now, zone, 1);
+  assert.equal(empty[0][1], "1|0|0|0|-1|-1");
+  assert.ok(empty.filter(([k]) => k === "bar").length >= 6, "an empty day still has an axis");
 });
 
 test("session: health, a remote command and a screenshot", async () => {

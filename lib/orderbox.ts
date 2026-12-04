@@ -13,6 +13,9 @@
  * pipes: the box's fonts have nothing else, and a pipe splits fields.
  */
 
+import { localDayKey, recentDayKeys } from "./local-day";
+import { effectiveTimeZone } from "./clock";
+
 export const BOX_ACTIONS = [
   "Sync",
   "Ack",
@@ -30,6 +33,8 @@ export const BOX_ACTIONS = [
   "Done",
   "Reprint",
   "Shot",
+  "Stats",
+  "Price",
 ] as const;
 export type BoxAction = (typeof BOX_ACTIONS)[number];
 export const isBoxAction = (v: unknown): v is BoxAction => typeof v === "string" && (BOX_ACTIONS as readonly string[]).includes(v);
@@ -186,6 +191,104 @@ export function todaySummary(rows: TodayRow[]): TodaySummary {
   return { orders, salesCents, topItem: boxText(topItem, 40), avgCents: priced ? Math.round(salesCents / priced) : 0 };
 }
 
+// --- the Stats screen ---------------------------------------------------------------
+
+export interface StatsRow extends TodayRow {
+  received_at: string;
+  accepted_at: string | null;
+  ready_at: string | null;
+  ready_by: string | null;
+}
+
+/** The hour (0-23) of the instant in the restaurant's zone. */
+export function localHour(at: string | number | Date, timezone: string | null | undefined): number {
+  const d = at instanceof Date ? at : new Date(at);
+  const h = new Intl.DateTimeFormat("en-US", { timeZone: effectiveTimeZone(timezone), hour: "numeric", hourCycle: "h23" }).format(d);
+  return Number(h) % 24;
+}
+const hourLabel = (h: number) => `${h % 12 === 0 ? 12 : h % 12}${h < 12 ? "a" : "p"}`;
+/** Seconds since local midnight, for "the same time last week". */
+function localSecondOfDay(at: string | number | Date, timezone: string | null | undefined): number {
+  const d = at instanceof Date ? at : new Date(at);
+  const p = new Intl.DateTimeFormat("en-US", { timeZone: effectiveTimeZone(timezone), hour: "numeric", minute: "numeric", second: "numeric", hourCycle: "h23" }).formatToParts(d);
+  const g = (t: string) => Number(p.find((x) => x.type === t)?.value ?? 0);
+  return (g("hour") % 24) * 3600 + g("minute") * 60 + g("second");
+}
+
+/**
+ * The box's Stats screen (Matt 2026-12-03: "can you add a stats screen?").
+ * `days` 1 = today, compared with the same weekday last week up to the same
+ * time; 7 = the last seven days (today included), compared with the seven
+ * before. Bars are orders by hour for today, by day for seven days.
+ * Ready time is GOT IT to READY; on time is READY no later than the promised
+ * time (a minute's grace). -1 where nothing was measured.
+ *   stats=days|orders|salesCents|avgCents|readyAvgMin|onTimePct
+ *   prev=orders|salesCents
+ *   bar=label|count        (oldest first)
+ *   top=count|name         (up to 3)
+ */
+export function boxStats(rows: StatsRow[], now: number, timezone: string | null | undefined, days: 1 | 7): Array<[string, string]> {
+  const live = rows.filter((r) => r.source !== "test" && r.status !== "cancelled");
+  const keys = recentDayKeys(now, timezone, 14);
+  const cur = new Set(days === 1 ? keys.slice(-1) : keys.slice(-7));
+  const lastWeekDay = keys[keys.length - 8];
+  const nowSec = localSecondOfDay(now, timezone);
+  const prevRows =
+    days === 1
+      ? live.filter((r) => localDayKey(r.received_at, timezone) === lastWeekDay && localSecondOfDay(r.received_at, timezone) <= nowSec)
+      : live.filter((r) => keys.slice(0, 7).includes(localDayKey(r.received_at, timezone)));
+  const curRows = live.filter((r) => cur.has(localDayKey(r.received_at, timezone)));
+  const sum = todaySummary(curRows);
+  const prev = todaySummary(prevRows);
+
+  let readySum = 0, readyN = 0, onTime = 0, timed = 0;
+  for (const r of curRows) {
+    if (!r.ready_at) continue;
+    const ready = Date.parse(r.ready_at);
+    if (r.accepted_at) {
+      const m = (ready - Date.parse(r.accepted_at)) / 60_000;
+      if (m >= 0 && m < 240) { readySum += m; readyN++; }
+    }
+    if (r.ready_by) { timed++; if (ready <= Date.parse(r.ready_by) + 60_000) onTime++; }
+  }
+  const readyAvg = readyN ? Math.round(readySum / readyN) : -1;
+  const onTimePct = timed ? Math.round((onTime / timed) * 100) : -1;
+
+  const out: Array<[string, string]> = [
+    ["stats", `${days}|${sum.orders}|${sum.salesCents}|${sum.avgCents}|${readyAvg}|${onTimePct}`],
+    ["prev", `${prev.orders}|${prev.salesCents}`],
+  ];
+  if (days === 1) {
+    const counts = new Array(24).fill(0);
+    for (const r of curRows) counts[localHour(r.received_at, timezone)]++;
+    const nowH = localHour(now, timezone);
+    let first: number = counts.findIndex((c) => c > 0);
+    if (first < 0) first = Math.max(0, nowH - 5);
+    const lastAt = [...counts].reverse().findIndex((c) => c > 0);
+    const last = Math.max(nowH, lastAt < 0 ? 0 : 23 - lastAt);
+    if (last - first < 5) first = Math.max(0, last - 5);
+    if (last - first > 13) first = last - 13;
+    for (let h = first; h <= last; h++) out.push(["bar", `${hourLabel(h)}|${counts[h]}`]);
+  } else {
+    for (const k of keys.slice(-7)) {
+      const n = curRows.filter((r) => localDayKey(r.received_at, timezone) === k).length;
+      out.push(["bar", `${new Intl.DateTimeFormat("en-US", { weekday: "short", timeZone: "UTC" }).format(new Date(`${k}T12:00:00Z`))}|${n}`]);
+    }
+  }
+  const counts = new Map<string, number>();
+  for (const r of curRows) {
+    if (!Array.isArray(r.items)) continue;
+    for (const it of r.items as Array<{ name?: unknown; quantity?: unknown; qty?: unknown }>) {
+      const n = typeof it?.name === "string" ? itemName(it.name) : "";
+      const q = Number(it?.quantity ?? it?.qty ?? 1);
+      if (n) counts.set(n, (counts.get(n) ?? 0) + (Number.isFinite(q) && q > 0 ? q : 1));
+    }
+  }
+  const top = [...counts].sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1)).slice(0, 3);
+  for (const [n, c] of top) out.push(["top", `${c}|${boxText(n, 40)}`]);
+  return out;
+}
+
 // --- requests -------------------------------------------------------------------
 
 export type DenyCode = "CAPACITY" | "ITEM_AVAILABILITY" | "STORE_CLOSED" | "OTHER";
@@ -218,7 +321,9 @@ export type BoxRequest =
   | { action: "Msg"; key: BoxMessageKey; orderId: string | null }
   | { action: "Read" }
   | { action: "Menu" }
-  | { action: "Item86"; ref: string; soldOut: boolean }
+  | { action: "Item86"; ref: string; soldOut: boolean; hide: boolean }
+  | { action: "Price"; ref: string; cents: number }
+  | { action: "Stats"; days: 1 | 7 }
   | { action: "Deny"; orderId: string; code: DenyCode }
   | { action: "Health"; printer: PrinterStatus; link: "wifi" | "backup" | null }
   | { action: "Done"; command: string; result: string }
@@ -303,7 +408,22 @@ export function parseBoxRequest(form: URLSearchParams): BoxParse {
       if (!REF.test(ref)) return { ok: false, error: "bad ref" };
       const on = form.get("Out");
       if (on !== "1" && on !== "0") return { ok: false, error: "Out 1 or 0" };
-      return { ok: true, req: { action, ref, soldOut: on === "1" } };
+      const f = form.get("For") ?? "today";
+      if (f !== "today" && f !== "off") return { ok: false, error: "For today or off" };
+      return { ok: true, req: { action, ref, soldOut: on === "1", hide: on === "1" && f === "off" } };
+    }
+    case "Price": {
+      const ref = (form.get("Ref") ?? "").trim();
+      if (!REF.test(ref)) return { ok: false, error: "bad ref" };
+      const c = form.get("Cents") ?? "";
+      const cents = /^\d{1,6}$/.test(c) ? Number(c) : 0;
+      if (cents < 1 || cents > 99_900) return { ok: false, error: "Cents 1-99900" };
+      return { ok: true, req: { action, ref, cents } };
+    }
+    case "Stats": {
+      const d = form.get("Days") ?? "1";
+      if (d !== "1" && d !== "7") return { ok: false, error: "Days 1 or 7" };
+      return { ok: true, req: { action, days: d === "7" ? 7 : 1 } };
     }
     case "Deny": {
       const id = needOrder();

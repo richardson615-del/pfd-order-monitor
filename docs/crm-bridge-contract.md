@@ -2327,7 +2327,9 @@ Form fields `ID=<key>&Action=<action>`. Reply: `key=value` lines, `ok=1|0` first
 | Pause | For=15/30/60/120/today / End=1 | Pause online orders |
 | Msg | Kind, Order? | Quick message to dispatch |
 | Read | | Mark dispatch replies read |
-| Menu / Item86 | Ref, Out=1/0 | 86 for the rest of today, or back on |
+| Menu / Item86 | Ref, Out=1/0, For=today/off | 86 for the rest of today (`For=off`: until turned back on), or back on |
+| Price | Ref, Cents | A new price, sent as the tablet's `set_price` menu change |
+| Stats | Days=1/7 | The Stats screen (below) |
 | Deny | Order, Code | Refuse an Uber Eats order |
 | Health | Printer, Link | Paper / cover status, WiFi or backup link |
 | Done | Cmd, Result | A remote command finished |
@@ -2335,6 +2337,19 @@ Form fields `ID=<key>&Action=<action>`. Reply: `key=value` lines, `ok=1|0` first
 | Shot | W, H in the query; RLE RGB565 body | Screenshot |
 
 `o=` fields: `id|number|source|type|status|accepted|ready_by|ready_at|driver|driver_status|driver_eta|denied|customer|items|received|due` (times are epoch seconds, 0 = none).
+
+### Stats, prices and hiding items (box firmware 1.2, 2026-12-04)
+
+Matt 2026-12-03: "can you add a stats screen? could they see there menu? do simple updates on items change price block item?"
+
+- **Menu** adds a `price=ref|price_cents|pending_cents` line after each `item=` line (`pending_cents` 0 = no price change waiting). A separate line so 1.1 boxes, which skip keys they don't know, read the menu as before.
+- **Price** (`Ref`, `Cents` 1-99900) and **Item86 `For=off`** go through `parseMenuEdits` exactly like the tablet's Menu tab: one `restaurant_messages` row, `kind=menu_change`, with `menu_changes.lines` (`price #ref = 17.49`, `86 #ref`). Nothing changes on the live menu until the CRM publishes it, the same review the tablet's changes get. `For=off` is the tablet's "Until we turn it back on" (`until: null`). The rate limit is the messages one.
+- **Stats** (`Days=1` today vs the same weekday last week up to the same time; `Days=7` the last seven days vs the seven before), from `lib/orderbox.ts` `boxStats`:
+  - `stats=days|orders|salesCents|avgCents|readyAvgMin|onTimePct` (ready time = GOT IT to READY; on time = READY no later than the promised time plus a minute; -1 = nothing measured)
+  - `prev=orders|salesCents`
+  - `bar=label|count`, oldest first: hours (`11a`, `6p`) for today, weekdays for seven days
+  - `top=count|name`, up to 3
+  Cancelled and test orders are left out, the same as `today`.
 
 ### Eatabit 2.10 on the box channel (2026-12-02)
 

@@ -185,7 +185,7 @@ test("the timeline says when it was ready", () => {
 });
 
 test("the feed selects the columns, the migration adds them, the route and tablet use them, the contract says so", () => {
-  assert.match(src("lib/crm-orders-data.ts"), /accepted_at, ready_minutes, ready_by, ready_at,/);
+  assert.match(src("lib/crm-orders-data.ts"), /accepted_at, (?:accepted_via, )?ready_minutes, ready_by, ready_at,/);
   const m = src("db/migrations/055_order_ready_timer.sql");
   assert.match(m, /add column if not exists ready_minutes integer/);
   assert.match(m, /add column if not exists ready_by timestamptz/);

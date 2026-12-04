@@ -1,6 +1,6 @@
 # CRM bridge contract
 
-Contract version: **2026-12-02.2** (ZS4: "Zuppler write-back" - `POST /api/crm/orders/:id/zuppler-edit`, off by default; 2026-12-02.1 was ZS1: "Order changes" - `GET /api/crm/order-changes`, `revision` + `last_change` on order rows, Zuppler item/time changes reach the kitchen; 2026-12-01.4 was ZA9: auto-promote issues + scoreboard `auto_lines`; 2026-12-01.3 was ZA8: Zuppler push queue + `GET /api/crm/zuppler-scoreboard` + `zuppler_push_queue_stuck`; 2026-12-01.2 was ZA4: Zuppler API issue keys + `/api/health` `zuppler_api`; 2026-12-01.1 was ZA2 `arrival.via = "api"`, Zuppler API poller; 2026-11-28.3 was AR2 email arrival times, 2026-11-28.2 AR1 order arrival, 2026-11-28.1 ED3 `update_customer`). Versions are the
+Contract version: **2026-12-04.1** (EA1: PFD Partner phones count as an alert device - roster `destinations` may include `"partner_app"`, `restaurant_no_app_device` / `tablet_not_watching` read `app_push_tokens`, `app_alert_failed` title names the oldest order, orders carry `accepted_via` (migration 078); 2026-12-02.2 was ZS4: "Zuppler write-back" - `POST /api/crm/orders/:id/zuppler-edit`, off by default; 2026-12-02.1 was ZS1: "Order changes" - `GET /api/crm/order-changes`, `revision` + `last_change` on order rows, Zuppler item/time changes reach the kitchen; 2026-12-01.4 was ZA9: auto-promote issues + scoreboard `auto_lines`; 2026-12-01.3 was ZA8: Zuppler push queue + `GET /api/crm/zuppler-scoreboard` + `zuppler_push_queue_stuck`; 2026-12-01.2 was ZA4: Zuppler API issue keys + `/api/health` `zuppler_api`; 2026-12-01.1 was ZA2 `arrival.via = "api"`, Zuppler API poller; 2026-11-28.3 was AR2 email arrival times, 2026-11-28.2 AR1 order arrival, 2026-11-28.1 ED3 `update_customer`). Versions are the
 date of the change plus a counter for that day. Before ED3 this file carried
 no version; every change is additive unless its section says otherwise, and
 a bridge older than a change answers its new action with 400
@@ -203,7 +203,7 @@ Writable on `POST /api/crm/restaurants/:id`:
 | `zuppler_ids` | every Zuppler listing this restaurant routes, primary first |
 | `tablet` | the tablet's state from its own heartbeat — see below |
 | `has_active_printer` | whether an active print device exists — a fact, not an intention |
-| `destinations` | `["printer"]`, `["app"]`, `["printer","app"]`, `["email","app"]`, or `[]` |
+| `destinations` | `["printer"]`, `["app"]`, `["printer","app"]`, `["email","app"]`, or `[]` — plus `"partner_app"` last when `partner_app.phones > 0` (EA1, 2026-12-04), e.g. `["app","partner_app"]` or `["partner_app"]`. Ignore values you do not know |
 | `partner_app` | PFD Partner phone app (2026-10-28): `{ owner_phones, phones, ios, android }`. `owner_phones` = cells on file that may sign in (app_owner_phones); `phones` = phones signed in with alerts on (app_push_tokens), which every new order rings. Counts only, never numbers |
 
 ### The tablet object
@@ -302,6 +302,15 @@ The three configurations in use:
 | Printer + tablet | `printer` | yes | true | `["printer","app"]` |
 | Tablet only | `printer` | no | true | `["app"]` |
 
+**EA1 (2026-12-04): `"partner_app"`.** On the roster (`GET /api/crm/restaurants`)
+`destinations` gains `"partner_app"`, always last, when at least one PFD Partner
+phone is signed in with alerts on (`partner_app.phones > 0`): every new order
+rings those phones (`deliverToApp`), so it is a place the restaurant hears about
+an order. A restaurant with only a phone reads `["partner_app"]`, not `[]`.
+`"app"` still means only `app_expected` - it does **not** prove anything can
+ring; read `tablet` and `partner_app` for that. The per-order `destinations` on
+the orders feed and the provision/PATCH responses are unchanged (paper + app).
+
 Note the third row: a tablet-only site still reads `print_method: "printer"`,
 because that column says *which* paper route, not *whether* there is one. What
 makes it tablet-only is having no device.
@@ -319,12 +328,24 @@ notifications** once on the device.
 
 ### Monitoring
 
-`app_alert_failed` is **critical**: an order never reached the tablet, and
-nobody watching it has been told the order exists. It is never softened by what
+`app_alert_failed` is **critical**: an order reached no device - no tablet and
+no PFD Partner phone (a pushed phone counts as reached, since 2026-10-28) - and
+nobody at the restaurant has been told the order exists. Title (EA1):
+`"N order(s) never alerted - oldest #X at Y"`, the same order the detail names. It is never softened by what
 the printer did — these are independent channels, each alerted on its own
 terms, and a site running both must not get a quieter alert than a tablet-only
-one. `restaurant_no_app_device` is a warning: `app_expected` is on but no device
-has notifications enabled, so nothing can alert.
+one. `restaurant_no_app_device` is a warning: `app_expected` is on but no tablet
+has notifications on **and** no PFD Partner phone is signed in (EA1: a row in
+`app_push_tokens` is an alert device), so nothing can alert.
+
+`tablet_not_watching:<restaurant>` (EA1): the PFD Partner app sends no
+heartbeat, so a closed tablet is judged with the phone in mind:
+
+- an order in the window acknowledged in PFD Partner or by GOT IT on a box
+  (`accepted_via` `partner_app` / `box`) means someone is watching: no issue;
+- otherwise, with a phone signed in: **warning**, same key, title
+  `"Tablet closed - PFD Partner phone still ringing (N): <name>"`;
+- otherwise (no phone): **critical** `"Nobody watching the tablet: <name>"`, as before.
 
 ### The issues feed (E2)
 
@@ -802,6 +823,7 @@ Limit 2000 rows (`truncated: true` beyond).
       "received_at": "2026-09-18T23:26:00.000Z",
       "opened_at": null,
       "accepted_at": null,
+      "accepted_via": null,
       "ready_minutes": null,
       "ready_by": null,
       "ready_at": null,
@@ -848,7 +870,8 @@ Limit 2000 rows (`truncated: true` beyond).
 - `ticket_no` (migration 059, 2026-11-11) — the plain per-restaurant order number, 1, 2, 3..., what the kitchen ticket, the tablet, the PFD Partner app and the driver show. Set on insert for every order received from 2026-11-12 00:00 Central (every source; TEST- orders never). `null` on older orders: show `order_number`. `order_number` is unchanged: the source's own reference, still what every lookup and dedupe keys on; the ticket prints it small as "Ref". The kitchen's own API (`/api/dashboard/orders`, `/api/dashboard/history`) puts the plain number in `order_number` and the source's in `source_ref`, so installed Partner app builds show it without a release.
 - `ready_minutes`, `ready_by`, `ready_at` (PA5, migration 055) — the order ready timer. `ready_minutes` is what the kitchen picked on **Accept** (1–180; the prep target when it picked nothing); `ready_by` is `accepted_at + ready_minutes`, moved on by **Running late**; `ready_at` is when somebody tapped **READY** (set once, never rewritten; distinct from `completed_at`). All three `null` on orders accepted before 055 or not yet — then the clock is `accepted_at + prep_minutes`. Once `ready_at` is set there is no countdown and `flags.overtime` is false. `updated_at` moves on each change, so `since` polling picks them up.
 - `minutes_in_force` (BT1) — minutes from Accept to the ready time, boost included: `ready_minutes`, or `prep_minutes` on an order from before 055. `null` until accepted. **Read `ready_by` first**; this is the fallback when it is missing. `prep_minutes` stays the restaurant's default and does not include a boost.
-- `destinations` — `orderDestinations()`, same as the roster.
+- `accepted_via` (EA1, migration 078, 2026-12-04) — where `accepted_at` was stamped: `tablet` (dashboard, cookie session), `partner_app` (PFD Partner phone, Bearer session), `box` (GOT IT on an order box), `printer` (PRINT on an Eatabit), `crm` (reserved; nothing writes it yet). Set once with `accepted_at`, never rewritten. `null` = not acknowledged yet, or acknowledged before 078. Unknown values read as `null`.
+- `destinations` — `orderDestinations()` (paper + app; the roster alone adds `"partner_app"`).
 - `print.state` — `printed` \| `queued` \| `held` (printer waiting for paper/cover) \| `stuck` (pending past ten minutes) \| `failed` \| `expired` (too old to print, never printed) \| `none`; `failed_reason` is the printer's sentence (E2). Paper jobs only — the tablet push is `app_delivery` on the detail.
 - `email` (ET5) — the email leg's own `print_jobs` row (`delivery = 'email'`), `null` when there is none: `{ state, job_id, sent_at, error }`. `state` is `sent` only when the job has `sent_at`; `failed` when it has `send_error` (or status `failed`); `pending` when it was owed and never confirmed; `skipped` (057, `job_id: null`, with `reason`) when the restaurant's PC email is for CRM orders only and this order is not one. An email restaurant's order with `email: null` was never emailed - do not call it EMAILED from `destinations`, which is the restaurant's *current* config, not what happened to this order.
 - `flags` — computed with the tablet's own helpers: `unaccepted_over_3m` (health's `order_unaccepted` line), `late` (ten minutes, `isLate`), `overtime` (countdown past zero).

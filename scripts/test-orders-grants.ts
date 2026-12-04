@@ -61,6 +61,18 @@ assert.deepEqual(grants075[0]![1]!.split(",").map((c) => c.trim().toLowerCase())
 assert.doesNotMatch(sql075, /to\s+anon/i, "075 grants nothing to anon");
 granted.add("order_change_seen_at");
 
+// 078 (EA1): accepted_via is stamped with accepted_at by the tablet and the
+// PFD Partner app through the user's session. One column, as 069 and 075 did.
+const sql078 = src("db/migrations/078_order_accepted_via.sql")
+  .split("\n")
+  .filter((l) => !l.trim().startsWith("--"))
+  .join("\n");
+const grants078 = [...sql078.matchAll(/grant\s+update\s*\(([^)]*)\)\s*on\s+table\s+orders\s+to\s+authenticated/gi)];
+assert.equal(grants078.length, 1, "078 grants one column UPDATE on orders");
+assert.deepEqual(grants078[0]![1]!.split(",").map((c) => c.trim().toLowerCase()), ["accepted_via"], "078 grants only accepted_via");
+assert.doesNotMatch(sql078, /to\s+anon/i, "078 grants nothing to anon");
+granted.add("accepted_via");
+
 // The session-client writers: every column they set must be granted.
 function writtenColumns(file: string): Set<string> {
   const text = src(file);

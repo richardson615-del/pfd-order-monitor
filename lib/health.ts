@@ -162,6 +162,10 @@ export interface HealthSnapshot {
     lastSeenAt: string | null;
     /** When the most recent order arrived. Only a live restaurant qualifies. */
     lastOrderAt: string;
+    /** EA1: PFD Partner phones signed in with alerts on (app_push_tokens). Every new order rings them. */
+    phones?: number;
+    /** EA1: newest order in the window acknowledged in PFD Partner or on an order box - someone IS watching. */
+    acceptedElsewhereAt?: string | null;
   }[];
   /** Orders whose captured money fields do not sum to the charged total. */
   unreconciledOrders: {
@@ -410,10 +414,14 @@ export function evaluateHealth(
     issues.push({
       key: "app_alert_failed",
       severity: "critical",
-      title: `${undelivered.length} order(s) never alerted on the tablet`,
+      // EA1: the title names the oldest order, so title and detail agree when
+      // several are counted. "Reached" already includes PFD Partner phones
+      // (canonical combinePushResults), so this fires only when no tablet AND
+      // no phone heard it.
+      title: `${undelivered.length} order(s) never alerted - oldest #${oldest.order_number ?? oldest.id.slice(0, 8)} at ${oldest.restaurant_name ?? "unknown restaurant"}`,
       detail:
-        `Order ${oldest.order_number ?? oldest.id} for ${where(oldest.restaurant_name)} was queued ${ago(minutesSince(oldest.queued_at, now))} and no device was reached. ` +
-        `Nobody watching that tablet has been told this order exists.` +
+        `Order ${oldest.order_number ?? oldest.id} for ${where(oldest.restaurant_name)} was queued ${ago(minutesSince(oldest.queued_at, now))} and no device was reached - no tablet and no PFD Partner phone. ` +
+        `Nobody at the restaurant has been told this order exists.` +
         (reason ? ` Last reason: ${reason}` : ""),
     });
   }
@@ -465,6 +473,25 @@ export function evaluateHealth(
   for (const t of snap.tabletsNotWatching) {
     const silent = minutesSince(t.lastSeenAt, now);
     if (silent !== null && silent < thresholds.tabletSilentMinutes) continue;
+    // EA1: an order acknowledged in PFD Partner or on an order box inside the
+    // window is someone watching - the tablet is just not where they look.
+    if (t.acceptedElsewhereAt) continue;
+    // EA1: the phone app has no heartbeat, so a closed tablet is not "nobody
+    // watching" while a PFD Partner phone is signed in - every order rings it.
+    // Still worth knowing, so a warning that names the phone.
+    if ((t.phones ?? 0) > 0) {
+      issues.push({
+        key: `tablet_not_watching:${t.id}`,
+        restaurant_id: t.id,
+        severity: "warning",
+        title: `Tablet closed - PFD Partner phone still ringing (${t.phones}): ${t.name}`,
+        detail:
+          `Orders are arriving - the most recent ${ago(minutesSince(t.lastOrderAt, now))} - and no signed-in dashboard has been open ` +
+          (t.lastSeenAt ? `for ${ago(silent)}.` : "at any point.") +
+          ` ${t.phones} PFD Partner phone(s) are signed in with alerts on, so new orders still ring there.`,
+      });
+      continue;
+    }
     issues.push({
       key: `tablet_not_watching:${t.id}`,
       restaurant_id: t.id,
@@ -484,7 +511,7 @@ export function evaluateHealth(
       restaurant_id: r.id,
       severity: "warning",
       title: `No tablet notifications: ${r.name}`,
-      detail: `${r.name} is set up to take orders on the app, but no device there has notifications enabled - so nothing will alert when an order arrives. Open the dashboard on their tablet and tap "Enable notifications".`,
+      detail: `${r.name} is set up to take orders on the app, but no tablet has notifications on and no PFD Partner phone is signed in - so nothing will alert when an order arrives. Open the dashboard on their tablet and tap "Enable notifications", or sign in to PFD Partner on the owner's phone.`,
     });
   }
 
@@ -1004,10 +1031,18 @@ async function collectSnapshotInner(): Promise<HealthSnapshot> {
   const subscribedRestaurantIds = new Set(
     (subRows ?? []).map((s: any) => s.restaurant_id)
   );
+  // EA1 (2026-12-04): a PFD Partner phone signed in with alerts on is an
+  // alert device too - canonical deliverToApp rings every one of them on
+  // every new order. Unreadable = no phones (the old behaviour), never a
+  // reason to raise more.
+  const { data: phoneRows, error: phoneError } = await admin.from("app_push_tokens").select("restaurant_id");
+  if (phoneError) console.error("health: cannot read app_push_tokens -", phoneError.message);
+  const phonesByRestaurant = countByRestaurant(phoneRows ?? []);
   const restaurantsWithoutAppDevice = restaurants
     .filter((r: any) => r.is_active)
     .filter((r: any) => r.app_expected)
     .filter((r: any) => !subscribedRestaurantIds.has(r.id))
+    .filter((r: any) => !phonesByRestaurant.has(r.id))
     .map((r: any) => ({ id: r.id, name: r.name }));
 
   // --- tablets nobody is watching -------------------------------------------
@@ -1059,7 +1094,7 @@ async function collectSnapshotInner(): Promise<HealthSnapshot> {
     const [{ data: recentOrders }, { data: beats, error: beatsError }] = await Promise.all([
       admin
         .from("orders")
-        .select("restaurant_id, received_at")
+        .select("restaurant_id, received_at, accepted_at, accepted_via")
         .in("restaurant_id", ids)
         .gte("received_at", orderWindowSince)
         .order("received_at", { ascending: false }),
@@ -1094,6 +1129,11 @@ async function collectSnapshotInner(): Promise<HealthSnapshot> {
           name: r.name,
           lastSeenAt: lastSeen.get(r.id) ?? null,
           lastOrderAt: orderAt,
+          phones: phonesByRestaurant.get(r.id) ?? 0,
+          acceptedElsewhereAt: acceptedElsewhereAt(
+            (recentOrders ?? []).filter((o: any) => o.restaurant_id === r.id),
+            orderWindowSince
+          ),
         });
       }
     }
@@ -1147,4 +1187,31 @@ async function collectSnapshotInner(): Promise<HealthSnapshot> {
       .filter((j: any) => j.status === "failed")
       .map((j: any) => ({ ...jobShape(j), error: j.error ?? null, attempts: j.attempts ?? 0 })),
   };
+}
+
+/** EA1: rows with a restaurant_id -> how many per restaurant (only restaurants with at least one). */
+export function countByRestaurant(rows: readonly { restaurant_id?: string | null }[]): Map<string, number> {
+  const out = new Map<string, number>();
+  for (const r of rows) if (r.restaurant_id) out.set(r.restaurant_id, (out.get(r.restaurant_id) ?? 0) + 1);
+  return out;
+}
+
+/**
+ * EA1: the newest acknowledgement in PFD Partner or on an order box since
+ * `since`, or null. Those two are people watching somewhere other than the
+ * tablet; a tablet or Eatabit acknowledgement already shows up elsewhere.
+ */
+export function acceptedElsewhereAt(
+  orders: readonly { accepted_at?: string | null; accepted_via?: string | null }[],
+  since: string
+): string | null {
+  const sinceMs = Date.parse(since);
+  let best: string | null = null;
+  for (const o of orders) {
+    if (!o.accepted_at || (o.accepted_via !== "partner_app" && o.accepted_via !== "box")) continue;
+    const at = Date.parse(o.accepted_at);
+    if (!Number.isFinite(at) || at < sinceMs) continue;
+    if (!best || at > Date.parse(best)) best = o.accepted_at;
+  }
+  return best;
 }

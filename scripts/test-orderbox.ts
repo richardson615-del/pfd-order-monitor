@@ -344,6 +344,22 @@ const FOREIGN = "aaaaaaaa-0000-4000-8000-000000000009";
 const lines = (body: string) => body.trim().split("\n");
 const val = (body: string, key: string) => lines(body).find((l) => l.startsWith(key + "="))?.slice(key.length + 1);
 
+test("session: finished orders carry their items too, open ones first, capped in all", async () => {
+  const db = session();
+  const dev = (await box.findBoxDevice("PFD-KEY"))!;
+  db.tables.orders[0].status = "completed";
+  db.tables.orders[0].ready_at = new Date().toISOString();
+  let r = await box.boxSync(dev);
+  const oi = lines(r.body).filter((l) => l.startsWith("oi="));
+  assert.ok(oi.some((l) => l.startsWith("oi=aaaaaaaa-0000-4000-8000-000000000001|")), "a finished order still shows its items when opened");
+  assert.ok(oi[0].startsWith("oi=aaaaaaaa-0000-4000-8000-000000000002|"), "orders still in the kitchen come first");
+  const many = Array.from({ length: 12 }, (_, i) => ({ name: `Item ${i}` }));
+  for (let k = 0; k < 25; k++)
+    db.tables.orders.push({ ...db.tables.orders[1], id: `bbbbbbbb-0000-4000-8000-${String(k).padStart(12, "0")}`, ticket_no: 100 + k, items: many });
+  r = await box.boxSync(dev);
+  assert.equal(lines(r.body).filter((l) => l.startsWith("oi=")).length, 160, "160 item lines at most");
+});
+
 test("session: sync lists today's real orders with the restaurant's state", async () => {
   const db = session();
   const dev = (await box.findBoxDevice("PFD-KEY"))!;

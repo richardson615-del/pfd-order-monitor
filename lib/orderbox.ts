@@ -146,6 +146,8 @@ export function orderLine(o: BoxOrderRow): string {
 
 /** Items an `oi=` line set carries per open order (firmware 1.2 shows them on New order and the order screen). */
 export const SYNC_ITEMS_PER_ORDER = 8;
+/** Item lines a Sync carries in all (firmware 1.2.4 keeps up to 160). */
+export const SYNC_ITEM_LINES = 160;
 
 /** `oi=order_id|name|options` lines for one open order: the item, then its options and note joined, both cut to fit. */
 export function orderItemLines(o: Pick<BoxOrderRow, "id" | "items">): string[] {

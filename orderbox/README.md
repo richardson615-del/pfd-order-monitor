@@ -44,10 +44,21 @@
 5. **Screenshot:** take one from the CRM device page and check it is the right way up.
 
 ## Tests (run on a computer)
-- `g++ -std=c++17 test/host_test.cpp && ./a.out` runs the logic: 45 checks. It covers parsing the server reply, timers, driver lines, the menu, screenshot encoding and rotation, backup WiFi switching, and paper status.
-- `tools/render_screens.sh out/` compiles the real `ui.h` against a pixel canvas. It draws every screen (`screens/`) and taps through the flows: 30 checks. Those checks cover which server call each button makes, that no buttons overlap and that every button is on screen.
-- `test/e2e_test.cpp` parses replies produced by the bridge's real handlers (`test/fixtures/`): 11 checks.
+- `g++ -std=c++17 test/host_test.cpp && ./a.out` runs the logic: 58 checks. It covers parsing the server reply (order items and totals, Stats, menu prices), the price keypad, timers, driver lines, the menu, screenshot encoding and rotation, backup WiFi switching, and paper status.
+- `tools/render_screens.sh out/` compiles the real `ui.h` against a pixel canvas. It draws every screen (`screens/`) and taps through the flows: 48 checks. Those checks cover which server call each button makes, that no buttons overlap and that every button is on screen.
+- `test/e2e_test.cpp` parses replies produced by the bridge's real handlers (`test/fixtures/`): 15 checks.
 - Bridge side: pfd-order-monitor `scripts/test-orderbox.ts` (24 checks).
+
+## 1.2.0 (2026-12-04): the new look, Stats, Menu edits
+Matt 2026-12-03: "can we change the look i want this to look more modern, futuristic, expensive", then "looks good can you add a stats screen? could they see there menu? do simple updates on items change price block item?"
+- Every screen is drawn into a 480x800 buffer in PSRAM (`src/surface.h`) and shown in one blit: no half-drawn frames, smooth (antialiased) text, rounded corners, glows, dithered gradients. The design is the canvas "PFD Order Box: new look".
+- Fonts: Space Grotesk and Inter (OFL) as 4-bit smooth fonts, made by `tools/aafont.py` into `src/aafonts.h` (about 280 KB). The dock and button icons are drawn the same way.
+- Home: today at a glance (open, today, sales), order cards with timer chips and the driver, a dock (Busy, Pause, Dispatch, Menu, Stats).
+- New order: the items and total (bridge 1.2 `oi=` lines), and a ready time to pick before GOT IT.
+- Order: progress (received, accepted, cooking, picked up), the driver card, items, +5 / +10 / Reprint, Tell dispatch, FOOD READY.
+- Stats: Today or 7 days, sales against last week, orders, average, ready time, on time, orders by hour or day, top 3. A bridge without `Stats` falls back to today's numbers from the Sync.
+- Menu by category with prices; an item: Available / Sold out today / Hide and a price keypad. Changes go through the tablet's menu-change path, so PFD checks them before they're live.
+- The New order frame breathes mint, red once it's late, drawn straight to the panel.
 
 ## 1.1.3 (2026-12-03): fixes from the first real board
 

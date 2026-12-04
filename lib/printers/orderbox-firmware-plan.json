@@ -6,10 +6,10 @@
     "md5": "4734445d584b4c6b5c7db56296a47b0e"
   },
   "test": {
-    "version": "1.2.1",
-    "file": "pfd-orderbox-1.2.1-update.bin",
-    "size": 1635344,
-    "md5": "01a00fc4a26386007061dad7310c2cc6",
+    "version": "1.2.2",
+    "file": "pfd-orderbox-1.2.2-update.bin",
+    "size": 1627616,
+    "md5": "946031141dd25f03024590fe184d68c6",
     "devices": [
       "pfd-orderbox-14c19fc1ebf8"
     ]

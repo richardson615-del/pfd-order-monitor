@@ -302,8 +302,10 @@ export function boxStats(rows: StatsRow[], now: number, timezone: string | null 
   for (const r of curRows) {
     if (!Array.isArray(r.items)) continue;
     for (const it of r.items as Array<{ name?: unknown; quantity?: unknown; qty?: unknown }>) {
-      const n = typeof it?.name === "string" ? itemName(it.name) : "";
-      const q = Number(it?.quantity ?? it?.qty ?? 1);
+      const raw = typeof it?.name === "string" ? it.name : "";
+      const n = raw ? itemName(raw) : "";
+      const lead = /^\s*(\d+)\s*[xX]\s+/.exec(raw);
+      const q = lead ? Number(lead[1]) : Number(it?.quantity ?? it?.qty ?? 1);
       if (n) counts.set(n, (counts.get(n) ?? 0) + (Number.isFinite(q) && q > 0 ? q : 1));
     }
   }

@@ -519,7 +519,7 @@ test("Stats: today vs last week, ready time, on time, bars, top items", () => {
   assert.equal(bars[0], "11a|1");
   assert.equal(bars.at(-1), "6p|1");
   assert.equal(bars.length, 8);
-  assert.deepEqual(get("top"), ["2|Brisket Plate", "1|Wings"]);
+  assert.deepEqual(get("top"), ["2|Brisket Plate", "2|Wings"], "2x counts as two");
   const week = boxStats(rows, now, zone, 7);
   const wget = (k: string) => week.filter(([kk]) => kk === k).map(([, v]) => v);
   assert.deepEqual(wget("stats"), ["7|2|5000|2500|19|50"]);

@@ -8,7 +8,7 @@ import { BUSY_SELECT, COOK_LIMIT_SELECT, acceptMinutes, boostStartLog, busyEndsA
 import { endBusy, recordCookTimeChange, sweepExpiredBusy } from "./cook-time-data";
 import { PAUSE_RATE_LIMIT, livePause, parsePause, pauseMessageBody } from "./store";
 import { RATE_WINDOW_MS, overRateLimit } from "./messages";
-import { parseMenuEdits, pendingRefs, type TabletMenu } from "./menu-editor";
+import { parseMenuEdits, pendingPrices, pendingRefs, type TabletMenu } from "./menu-editor";
 import { localDayKey } from "./local-day";
 import { queueOrderToPrinters } from "./print-queue";
 import {
@@ -23,6 +23,8 @@ import {
   epochOf,
   orderLine,
   todaySummary,
+  boxStats,
+  type StatsRow,
   type BoxOrderRow,
   type BoxRequest,
 } from "./orderbox";
@@ -355,6 +357,25 @@ export async function boxRead(device: BoxDevice): Promise<BoxResult> {
   return ok();
 }
 
+// --- Stats -----------------------------------------------------------------------
+
+/** The Stats screen: today against the same day last week, or seven days against the seven before (lib/orderbox.ts boxStats). */
+export async function boxStatsReply(device: BoxDevice, days: 1 | 7, now = Date.now()): Promise<BoxResult> {
+  const r = await restaurantOf(device);
+  const zone = r.timezone ?? DEFAULT_ZONE;
+  const since = new Date(now - (days === 1 ? 9 : 15) * 24 * 60 * 60_000).toISOString();
+  const { data, error } = await adminOf()
+    .from("orders")
+    .select("source, status, items_total, items, received_at, accepted_at, ready_at, ready_by")
+    .eq("restaurant_id", device.restaurant_id)
+    .gte("received_at", since)
+    .neq("source", "test")
+    .order("received_at", { ascending: false })
+    .limit(5000);
+  if (error) return fail(500, "Could not read orders");
+  return ok(boxStats((data ?? []) as StatsRow[], now, zone, days));
+}
+
 // --- 86 ------------------------------------------------------------------------------
 
 async function tabletMenu(device: BoxDevice): Promise<{ menu: TabletMenu; pushedAt: string } | null> {
@@ -377,6 +398,7 @@ export async function boxMenu(device: BoxDevice): Promise<BoxResult> {
     .eq("kind", "menu_change")
     .gte("created_at", m.pushedAt);
   const pending = pendingRefs((msgs ?? []) as any, m.pushedAt);
+  const pendingPrice = pendingPrices((msgs ?? []) as any, m.pushedAt);
   const pairs: Array<[string, string | number]> = [["menu", 1]];
   let n = 0;
   let cut = false;
@@ -392,6 +414,9 @@ export async function boxMenu(device: BoxDevice): Promise<BoxResult> {
         break;
       }
       pairs.push(["item", `${it.ref}|${it.available ? 1 : 0}|${pending.has(it.ref) ? 1 : 0}|${boxText(it.name, 48)}`]);
+      // Firmware 1.2: the price, and a price change sent but not yet published (0 = none).
+      // A separate line, so 1.1 boxes (which skip keys they don't know) read the menu as before.
+      pairs.push(["price", `${it.ref}|${it.price_cents}|${pendingPrice.get(it.ref) ?? 0}`]);
     }
   }
   if (cut) pairs.push(["cut", 1]);
@@ -399,7 +424,17 @@ export async function boxMenu(device: BoxDevice): Promise<BoxResult> {
 }
 
 /** Sold out for the rest of today, or back on: the Menu tab's change, sent to dispatch the same way. */
-export async function boxItem86(device: BoxDevice, ref: string, soldOut: boolean): Promise<BoxResult> {
+export async function boxItem86(device: BoxDevice, ref: string, soldOut: boolean, hide = false): Promise<BoxResult> {
+  // Hide = sold out until someone turns it back on (the tablet's "Until we turn it back on").
+  return sendMenuEdit(device, soldOut ? [{ ref, action: "sold_out", sold_out_for: hide ? "until_turned_back_on" : "rest_of_today" }] : [{ ref, action: "back_on" }]);
+}
+
+/** A new price for one item: the tablet's price change, sent to dispatch the same way and published from the CRM. */
+export async function boxPrice(device: BoxDevice, ref: string, cents: number): Promise<BoxResult> {
+  return sendMenuEdit(device, [{ ref, action: "set_price", price_cents: cents }]);
+}
+
+async function sendMenuEdit(device: BoxDevice, edits: unknown[]): Promise<BoxResult> {
   const admin = adminOf();
   const m = await tabletMenu(device);
   if (!m) return fail(409, "No menu on file yet. Call dispatch.");
@@ -407,7 +442,6 @@ export async function boxItem86(device: BoxDevice, ref: string, soldOut: boolean
     admin.from("restaurants").select("timezone").eq("id", device.restaurant_id).single(),
     admin.from("restaurant_profiles").select("hours").eq("restaurant_id", device.restaurant_id).maybeSingle(),
   ]);
-  const edits = soldOut ? [{ ref, action: "sold_out", sold_out_for: "rest_of_today" }] : [{ ref, action: "back_on" }];
   const parsed = parseMenuEdits(edits, m.menu, { now: new Date(), zone: restaurant.data?.timezone ?? DEFAULT_ZONE, hours: profile.data?.hours });
   if ("error" in parsed) return fail(400, parsed.error);
   if (await overLimit(device)) return fail(429, "Too many changes. Call dispatch if it's urgent.");

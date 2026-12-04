@@ -316,6 +316,25 @@ export function pendingRefs(messages: { created_at: string; menu_changes: MenuCh
   return out;
 }
 
+/** The newest price change sent for each item since the last push (cents), for "→ $17.49 pending". */
+export function pendingPrices(messages: { created_at: string; menu_changes: MenuChanges | null }[], pushedAt: string): Map<string, number> {
+  const cutoff = Date.parse(pushedAt);
+  const out = new Map<string, { at: number; cents: number }>();
+  for (const m of messages) {
+    const at = Date.parse(m.created_at);
+    if (at <= cutoff || !m.menu_changes) continue;
+    for (const c of m.menu_changes.changes) {
+      if (c.action !== "set_price") continue;
+      const hit = /=\s*(\d+(?:\.\d{1,2})?)\s*$/.exec(c.line);
+      if (!hit) continue;
+      const cents = Math.round(Number(hit[1]) * 100);
+      const had = out.get(c.ref);
+      if (!had || at >= had.at) out.set(c.ref, { at, cents });
+    }
+  }
+  return new Map([...out].map(([k, v]) => [k, v.cents]));
+}
+
 /** The items whose name matches, keeping category order. Empty query = everything. */
 export function filterMenu(menu: TabletMenu, query: string): TabletMenuCategory[] {
   const q = query.trim().toLowerCase();

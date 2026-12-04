@@ -104,6 +104,7 @@ export interface BoxOrderRow {
   driver_status: string | null;
   driver_eta_at: string | null;
   kitchen_denied_at: string | null;
+  items_total?: number | string | null;
 }
 
 /** What the box shows as the order's number: the ticket number when there is one (059), else the order number. */
@@ -117,8 +118,9 @@ const itemCount = (items: unknown): number => (Array.isArray(items) ? items.leng
 /**
  * One `o=` line. Fields, in order:
  * id | number | source | type | status | accepted | ready_by | ready_at |
- * driver | driver_status | driver_eta | denied | customer | items | received | due
+ * driver | driver_status | driver_eta | denied | customer | items | received | due | total_cents
  * Times are epoch seconds, 0 for none. accepted / denied are 0 or 1.
+ * total_cents (food, items_total) was added for firmware 1.2; 1.1 reads the first 16 and skips it.
  */
 export function orderLine(o: BoxOrderRow): string {
   return [
@@ -138,7 +140,28 @@ export function orderLine(o: BoxOrderRow): string {
     itemCount(o.items),
     epochOf(o.received_at),
     epochOf(o.due_time),
+    o.items_total == null || o.items_total === "" || !Number.isFinite(Number(o.items_total)) ? 0 : Math.round(Number(o.items_total) * 100),
   ].join("|");
+}
+
+/** Items an `oi=` line set carries per open order (firmware 1.2 shows them on New order and the order screen). */
+export const SYNC_ITEMS_PER_ORDER = 8;
+
+/** `oi=order_id|name|options` lines for one open order: the item, then its options and note joined, both cut to fit. */
+export function orderItemLines(o: Pick<BoxOrderRow, "id" | "items">): string[] {
+  if (!Array.isArray(o.items)) return [];
+  const out: string[] = [];
+  for (const raw of o.items as Array<{ name?: unknown; modifiers?: unknown; note?: unknown }>) {
+    if (out.length >= SYNC_ITEMS_PER_ORDER) break;
+    if (!raw || typeof raw !== "object") continue;
+    const name = typeof raw.name === "string" ? raw.name.trim() : "";
+    const mods = (Array.isArray(raw.modifiers) ? raw.modifiers : []).filter((m): m is string => typeof m === "string" && m.trim() !== "").map((m) => m.trim());
+    const note = typeof raw.note === "string" ? raw.note.trim() : "";
+    if (note && !mods.includes(note)) mods.push(note);
+    if (!name && !mods.length) continue;
+    out.push(`${o.id}|${boxText(name || "Item", 40)}|${boxText(mods.join(", "), 60)}`);
+  }
+  return out;
 }
 
 // --- today's numbers -------------------------------------------------------------
@@ -279,8 +302,10 @@ export function boxStats(rows: StatsRow[], now: number, timezone: string | null 
   for (const r of curRows) {
     if (!Array.isArray(r.items)) continue;
     for (const it of r.items as Array<{ name?: unknown; quantity?: unknown; qty?: unknown }>) {
-      const n = typeof it?.name === "string" ? itemName(it.name) : "";
-      const q = Number(it?.quantity ?? it?.qty ?? 1);
+      const raw = typeof it?.name === "string" ? it.name : "";
+      const n = raw ? itemName(raw) : "";
+      const lead = /^\s*(\d+)\s*[xX]\s+/.exec(raw);
+      const q = lead ? Number(lead[1]) : Number(it?.quantity ?? it?.qty ?? 1);
       if (n) counts.set(n, (counts.get(n) ?? 0) + (Number.isFinite(q) && q > 0 ? q : 1));
     }
   }

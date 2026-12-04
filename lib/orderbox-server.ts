@@ -22,6 +22,7 @@ import {
   decodeShot,
   epochOf,
   orderLine,
+  orderItemLines,
   todaySummary,
   boxStats,
   type StatsRow,
@@ -143,6 +144,11 @@ export async function boxSync(device: BoxDevice, now = Date.now()): Promise<BoxR
   // Today's orders, newest first; an older order still open in the kitchen (past midnight) stays on.
   const live = (ordersRes.data ?? []).filter((o: any) => localDayKey(o.received_at, zone) === today || !["completed", "cancelled"].includes(o.status));
   for (const o of live.slice(0, SYNC_ORDER_LIMIT)) pairs.push(["o", orderLine(o as BoxOrderRow)]);
+  // Firmware 1.2: what's in each order still in the kitchen.
+  for (const o of live.slice(0, SYNC_ORDER_LIMIT)) {
+    if (o.ready_at || o.kitchen_denied_at || ["completed", "cancelled"].includes(o.status)) continue;
+    for (const line of orderItemLines(o as BoxOrderRow)) pairs.push(["oi", line]);
+  }
 
   if (command) {
     await admin.from("print_devices").update({ box_command_sent_at: new Date(now).toISOString() }).eq("id", device.id).eq("box_command", command);

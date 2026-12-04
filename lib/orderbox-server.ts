@@ -187,7 +187,7 @@ export async function boxAck(device: BoxDevice, orderId: string, minutes: number
   }
   const { data, error } = await adminOf()
     .from("orders")
-    .update({ accepted_at: now, ready_minutes: m, ready_by: readyBy })
+    .update({ accepted_at: now, accepted_via: "box", ready_minutes: m, ready_by: readyBy })
     .eq("id", order.id)
     .is("accepted_at", null)
     .select("ready_by")

@@ -8,6 +8,13 @@ import { STILL_ACTIONABLE_MS } from "./kiosk";
 import { DEFAULT_THRESHOLDS } from "./health";
 import { EMAIL_SKIP_TEXT, emailSkipReason, type EmailSkipReason } from "./email-routing";
 
+/** EA1 (078): where an order was acknowledged. */
+export const ACCEPTED_VIA = ["tablet", "partner_app", "box", "printer", "crm"] as const;
+export type AcceptedVia = (typeof ACCEPTED_VIA)[number];
+/** Anything outside the known set reads as null ("not recorded"), never a guess. */
+export const acceptedViaOf = (v: unknown): AcceptedVia | null =>
+  typeof v === "string" && (ACCEPTED_VIA as readonly string[]).includes(v) ? (v as AcceptedVia) : null;
+
 /**
  * Today's orders, as the CRM sees them (Workstream M1, Nick 2026-09-18).
  *
@@ -185,6 +192,8 @@ export interface OrderRowInput {
   received_at: string;
   opened_at: string | null;
   accepted_at: string | null;
+  /** EA1 (078). Optional: absent on a row read before the migration ran. */
+  accepted_via?: string | null;
   /** PA5 (055). Optional: absent on a row read before the migration ran. */
   ready_minutes?: number | null;
   ready_by?: string | null;
@@ -252,6 +261,8 @@ export interface OrderListRow {
   received_at: string;
   opened_at: string | null;
   accepted_at: string | null;
+  /** EA1 (078): where accepted_at was stamped - tablet | partner_app | box | printer | crm; null = before 078 or not yet. */
+  accepted_via: AcceptedVia | null;
   /** PA5: the minutes the kitchen chose at Accept; null when accepted before 055 or not yet. */
   ready_minutes: number | null;
   /** PA5: when the kitchen said it would be ready (moved by "Running late"); null = not set - fall back to accepted_at + prep_minutes. */
@@ -347,6 +358,7 @@ export function shapeOrderRow(o: OrderRowInput, r: RestaurantRef, jobs: PrintJob
     received_at: o.received_at,
     opened_at: o.opened_at ?? null,
     accepted_at: o.accepted_at ?? null,
+    accepted_via: acceptedViaOf(o.accepted_via),
     ready_minutes: o.ready_minutes ?? null,
     ready_by: o.ready_by ?? null,
     ready_at: o.ready_at ?? null,

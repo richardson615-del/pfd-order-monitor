@@ -188,7 +188,8 @@ test("an order that never reached the tablet is critical", () => {
   assert.equal(issues.length, 1);
   assert.equal(issues[0].key, "app_alert_failed");
   assert.equal(issues[0].severity, "critical");
-  assert.match(issues[0].detail, /nobody watching that tablet/i);
+  assert.match(issues[0].detail, /no tablet and no PFD Partner phone/i);
+  assert.match(issues[0].detail, /nobody at the restaurant has been told/i);
 });
 
 test("the printer does not answer for the tablet", () => {
@@ -219,6 +220,8 @@ test("it names the oldest one, and counts them all", () => {
   );
   assert.match(issues[0].title, /2 order/);
   assert.match(issues[0].detail, /Swezey's Pub/, "the oldest is the one that has waited longest");
+  // EA1: the title names the same oldest order as the detail, so they agree.
+  assert.match(issues[0].title, /oldest #\S+ at Swezey's Pub/);
 });
 
 test("the send_error is carried into the alert", () => {
@@ -238,6 +241,8 @@ test("a restaurant on the app with no subscriptions is a warning, not a page", (
   assert.equal(issues[0].key, "restaurant_no_app_device:r1");
   assert.equal(issues[0].severity, "warning");
   assert.match(issues[0].detail, /Enable notifications/);
+  // EA1: it names both alert devices, the tablet and the PFD Partner phone.
+  assert.match(issues[0].detail, /no tablet has notifications on and no PFD Partner phone is signed in/);
 });
 
 test("alert keys are stable, so a standing problem is not re-announced", () => {

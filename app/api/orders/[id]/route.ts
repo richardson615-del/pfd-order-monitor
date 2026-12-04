@@ -5,7 +5,7 @@ import { parseOrderPatch, readyByFor, refuseReadyChange } from "@/lib/ready-time
 import { isScheduled } from "@/lib/order-display";
 import { BUSY_SELECT, acceptMinutes, liveBusy, runningLateLog } from "@/lib/cook-time";
 import { actorOf, cookSourceOf, recordCookTimeChange } from "@/lib/cook-time-data";
-import { cleanOwnerName } from "@/lib/partner-app";
+import { bearerToken, cleanOwnerName } from "@/lib/partner-app";
 
 const STATUS_TIMESTAMP_COLUMN: Record<string, string> = {
   opened: "opened_at",
@@ -40,6 +40,10 @@ export async function PATCH(req: NextRequest, { params }: { params: { id: string
   if ("error" in parsed) return NextResponse.json({ error: parsed.error, code: parsed.code }, { status: 400 });
   const patch = parsed.patch;
   const now = new Date().toISOString();
+  // EA1 (078): the PFD Partner app signs in with a Bearer token, the tablet
+  // dashboard with a cookie - so the request itself says where the order
+  // was acknowledged.
+  const via = bearerToken(req.headers.get("authorization")) ? "partner_app" : "tablet";
 
   const current = async () => (await supabase.from("orders").select("*").eq("id", params.id).single()).data;
 
@@ -77,7 +81,7 @@ export async function PATCH(req: NextRequest, { params }: { params: { id: string
       // The `is null` guard means accepted_at is never rewritten: the first
       // acceptance is the one that means something, and a second tap must not
       // move when the kitchen actually agreed to cook.
-      .update({ accepted_at: now, ready_minutes: minutes, ready_by: readyBy })
+      .update({ accepted_at: now, accepted_via: via, ready_minutes: minutes, ready_by: readyBy })
       .eq("id", params.id)
       .is("accepted_at", null)
       .select()
@@ -103,7 +107,10 @@ export async function PATCH(req: NextRequest, { params }: { params: { id: string
     const refused = refuseReadyChange(order, "ready");
     if (refused) return NextResponse.json(refused, { status: 409 });
     const update: Record<string, unknown> = { ready_at: now };
-    if (!order.accepted_at) update.accepted_at = now;
+    if (!order.accepted_at) {
+      update.accepted_at = now;
+      update.accepted_via = via;
+    }
     const { data, error } = await supabase.from("orders").update(update).eq("id", params.id).is("ready_at", null).select().single();
     if (error) {
       const again = await current();

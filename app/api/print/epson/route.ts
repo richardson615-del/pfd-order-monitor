@@ -408,7 +408,7 @@ async function handleSetReadyTime(deviceKey: string, orderNumber: string, minute
   const readyBy = readyByFor(acceptedAt, minutes);
   const { error } = await admin
     .from("orders")
-    .update({ accepted_at: acceptedAt, ready_minutes: minutes, ready_by: readyBy, ready_at: null })
+    .update({ accepted_at: acceptedAt, ...(order.accepted_at ? {} : { accepted_via: "printer" }), ready_minutes: minutes, ready_by: readyBy, ready_at: null })
     .eq("id", order.id);
   if (error) return new NextResponse("update failed", { status: 500 });
   return new NextResponse(`ready by ${readyBy}`, { status: 200, headers: { "Content-Type": "text/plain" } });

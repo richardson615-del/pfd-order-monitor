@@ -118,6 +118,16 @@ export async function loadRosterContext(restaurantIds?: string[]): Promise<Roste
 }
 
 /** The PFD Partner phone app's reach for one restaurant. */
+/**
+ * EA1 (2026-12-04): the roster's destinations plus "partner_app" when a PFD
+ * Partner phone is signed in with alerts on - every new order rings it
+ * (canonical deliverToApp), so it is a place the restaurant hears about an
+ * order. Additive: a reader that only knows printer/email/app ignores it.
+ */
+export function rosterDestinations(base: readonly string[], phones: number): string[] {
+  return phones > 0 ? [...base, "partner_app"] : [...base];
+}
+
 export function partnerAppFor(id: string, ctx: Pick<RosterContext, "ownerPhoneCount" | "appPhones">): { owner_phones: number; phones: number; ios: number; android: number } {
   const c = ctx.appPhones.get(id) ?? { ios: 0, android: 0, other: 0 };
   return { owner_phones: ctx.ownerPhoneCount.get(id) ?? 0, phones: c.ios + c.android + c.other, ios: c.ios, android: c.android };
@@ -193,11 +203,14 @@ export function shapeRestaurantRow(r: any, ctx: RosterContext) {
     // phones = phones signed in with alerts on, which every new order now rings
     // (lib/canonical deliverToApp). Counts, never numbers.
     partner_app: partnerAppFor(r.id, ctx),
-    destinations: orderDestinations({
-      print_method: r.print_method,
-      app_expected: r.app_expected,
-      hasActivePrinter: ctx.withPrinter.has(r.id),
-    }),
+    destinations: rosterDestinations(
+      orderDestinations({
+        print_method: r.print_method,
+        app_expected: r.app_expected,
+        hasActivePrinter: ctx.withPrinter.has(r.id),
+      }),
+      partnerAppFor(r.id, ctx).phones
+    ),
   };
 }
 

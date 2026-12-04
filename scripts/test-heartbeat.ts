@@ -95,6 +95,35 @@ test("each restaurant is its own issue, so two do not hide each other", () => {
   );
 });
 
+console.log("\nEA1 - a PFD Partner phone is someone watching:");
+
+test("a closed tablet with a phone signed in drops to a warning that names the phone", () => {
+  const issues = evaluateHealth({ ...quiet, tabletsNotWatching: [tablet({ name: "Swezey's Pub", phones: 1 })] }, NOW);
+  assert.equal(issues.length, 1);
+  assert.equal(issues[0].key, "tablet_not_watching:r1", "same key, so the CRM ticket follows it");
+  assert.equal(issues[0].severity, "warning");
+  assert.equal(issues[0].title, "Tablet closed - PFD Partner phone still ringing (1): Swezey's Pub");
+  assert.match(issues[0].detail, /1 PFD Partner phone\(s\) are signed in/);
+});
+
+test("an order acknowledged in PFD Partner inside the window means someone is watching", () =>
+  assert.deepEqual(
+    evaluateHealth({ ...quiet, tabletsNotWatching: [tablet({ phones: 1, acceptedElsewhereAt: minsAgo(10) })] }, NOW),
+    []
+  ));
+
+test("GOT IT on a box counts too, even with no phone", () =>
+  assert.deepEqual(
+    evaluateHealth({ ...quiet, tabletsNotWatching: [tablet({ phones: 0, acceptedElsewhereAt: minsAgo(10) })] }, NOW),
+    []
+  ));
+
+test("no phone and nothing acknowledged elsewhere is still critical", () => {
+  const issues = evaluateHealth({ ...quiet, tabletsNotWatching: [tablet({ phones: 0, acceptedElsewhereAt: null })] }, NOW);
+  assert.equal(issues[0].severity, "critical");
+  assert.match(issues[0].title, /^Nobody watching the tablet/);
+});
+
 console.log("\nstaying quiet when it should:");
 
 test("a screen that checked in recently is fine", () =>

@@ -23,6 +23,7 @@ import {
   epochOf,
   orderLine,
   orderItemLines,
+  SYNC_ITEM_LINES,
   todaySummary,
   boxStats,
   type StatsRow,
@@ -144,10 +145,17 @@ export async function boxSync(device: BoxDevice, now = Date.now()): Promise<BoxR
   // Today's orders, newest first; an older order still open in the kitchen (past midnight) stays on.
   const live = (ordersRes.data ?? []).filter((o: any) => localDayKey(o.received_at, zone) === today || !["completed", "cancelled"].includes(o.status));
   for (const o of live.slice(0, SYNC_ORDER_LIMIT)) pairs.push(["o", orderLine(o as BoxOrderRow)]);
-  // Firmware 1.2: what's in each order still in the kitchen.
-  for (const o of live.slice(0, SYNC_ORDER_LIMIT)) {
-    if (o.ready_at || o.kitchen_denied_at || ["completed", "cancelled"].includes(o.status)) continue;
-    for (const line of orderItemLines(o as BoxOrderRow)) pairs.push(["oi", line]);
+  // Firmware 1.2: what's in each order, so opening any order shows its items
+  // (Matt 2026-12-04: "need to be able to see items on the screen when opening an order").
+  // Orders still in the kitchen first, then the rest, up to SYNC_ITEM_LINES in all.
+  const listed = live.slice(0, SYNC_ORDER_LIMIT);
+  const inKitchen = (o: (typeof listed)[number]) => !(o.ready_at || o.kitchen_denied_at || ["completed", "cancelled"].includes(o.status));
+  let itemLinesLeft = SYNC_ITEM_LINES;
+  for (const o of [...listed.filter(inKitchen), ...listed.filter((o) => !inKitchen(o))]) {
+    for (const line of orderItemLines(o as BoxOrderRow)) {
+      if (itemLinesLeft-- <= 0) break;
+      pairs.push(["oi", line]);
+    }
   }
 
   if (command) {

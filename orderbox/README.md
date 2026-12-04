@@ -1,4 +1,4 @@
-# PFD Order Box firmware 1.1.2 (Waveshare ESP32-S3-Touch-LCD-7 + Eatabit EP-300 printer)
+# PFD Order Box firmware 1.1.3 (Waveshare ESP32-S3-Touch-LCD-7 + Eatabit EP-300 printer)
 
 **Status:** 1.1.2 builds, and every screen and its logic are tested on a computer (below). It has not run on a real board yet. On first boot, check the picture timing, the touch direction and the buzzer pin.
 
@@ -27,7 +27,7 @@
 - **Backup internet:** enter a hotspot or LTE router on the settings page. If the store WiFi is down for a minute, the box switches to the backup, and switches back when the store WiFi returns.
 
 ## Flashing (first time, USB)
-- Flash `pfd-orderbox-1.1.2-full.bin` at **0x0**. Hold BOOT, tap RESET, release BOOT, then Connect in the web flasher.
+- Flash `pfd-orderbox-1.1.3-full.bin` at **0x0**. Hold BOOT, tap RESET, release BOOT, then Connect in the web flasher.
 - After that, it updates itself (Product=orderbox on /api/print/firmware). Releases go in pfd-order-monitor `public/firmware/orderbox/` and `lib/printers/orderbox-firmware-plan.json`.
 
 ## Wiring
@@ -48,3 +48,13 @@
 - `tools/render_screens.sh out/` compiles the real `ui.h` against a pixel canvas. It draws every screen (`screens/`) and taps through the flows: 30 checks. Those checks cover which server call each button makes, that no buttons overlap and that every button is on screen.
 - `test/e2e_test.cpp` parses replies produced by the bridge's real handlers (`test/fixtures/`): 11 checks.
 - Bridge side: pfd-order-monitor `scripts/test-orderbox.ts` (24 checks).
+
+## 1.1.3 (2026-12-03): fixes from the first real board
+
+- **Boot loop:** the ROM could not load a QIO bootloader on this module (`ets_loader.c 78`, endless watchdog resets). Flash mode is now DIO.
+- **Picture slipping / ghosting:** 10-line bounce buffer, Waveshare's vertical porches (16/4/16), 14 MHz pixel clock, and the screen is only redrawn when a Sync changes something on it (`displaySig`).
+- **Crash after the first Sync:** the loop task's 8 KB stack overflowed; it is now 32 KB.
+- **Long order numbers** shrink or cut to one line (`bigNumber`).
+- **Printer header:** the printer wires go on the UART2 header (TXD to printer RX, GND), slide switch on UART2. Logs go to the USB port, so the printer never gets log text. The chip's ROM still prints a few lines at power-up on GPIO43, which the printer prints as junk after a restart; moving the printer to another pin is planned.
+- Flash the full image only on a blank board: it overwrites the settings area (WiFi, device key). Updates use the update image, which keeps settings.
+- Build needs `lib/GFX_Library_for_Arduino` (moononournation/Arduino_GFX v1.5.6), now in the source zip.

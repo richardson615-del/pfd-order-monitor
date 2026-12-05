@@ -12,7 +12,8 @@
  * that already work. The same judgement printer_expected makes, made again.
  */
 import assert from "node:assert/strict";
-import { DEFAULT_THRESHOLDS, evaluateHealth, type HealthSnapshot } from "@/lib/health";
+import { DEFAULT_THRESHOLDS, evaluateHealth, isLiveAlert, type HealthSnapshot } from "@/lib/health";
+import { STILL_ACTIONABLE_MS } from "@/lib/kiosk";
 import { appDeliveryOutcome, combinePushResults, orderDestinations } from "@/lib/canonical";
 
 let passed = 0;
@@ -222,6 +223,48 @@ test("it names the oldest one, and counts them all", () => {
   assert.match(issues[0].detail, /Swezey's Pub/, "the oldest is the one that has waited longest");
   // EA1: the title names the same oldest order as the detail, so they agree.
   assert.match(issues[0].title, /oldest #\S+ at Swezey's Pub/);
+});
+
+console.log("\nEF1c - only live orders are owed an alert:");
+
+test("a completed order's unsent alert no longer raises it", () =>
+  assert.deepEqual(evaluateHealth({ ...quiet, undeliveredAppAlerts: [alert({ order_status: "completed" })] }, NOW), []));
+
+test("a cancelled order's unsent alert no longer raises it", () =>
+  assert.deepEqual(evaluateHealth({ ...quiet, undeliveredAppAlerts: [alert({ order_status: "cancelled" })] }, NOW), []));
+
+test("an order past the tablet's 6 hour window no longer raises it (Douglas & Company, 22 h)", () =>
+  assert.deepEqual(
+    evaluateHealth({ ...quiet, undeliveredAppAlerts: [alert({ order_status: "new", received_at: minsAgo(22 * 60), queued_at: minsAgo(22 * 60) })] }, NOW),
+    []
+  ));
+
+test("a live order still raises it, and the count leaves the dead ones out", () => {
+  const issues = evaluateHealth(
+    {
+      ...quiet,
+      undeliveredAppAlerts: [
+        alert({ id: "dead1", order_status: "completed", queued_at: minsAgo(300), restaurant_name: "Douglas & Company" }),
+        alert({ id: "dead2", order_status: "new", received_at: minsAgo(7 * 60), queued_at: minsAgo(7 * 60), restaurant_name: "Douglas & Company" }),
+        alert({ id: "live", order_status: "new", received_at: minsAgo(30), queued_at: minsAgo(30), restaurant_name: "Ichiban" }),
+      ],
+    },
+    NOW
+  );
+  assert.equal(issues.length, 1);
+  assert.equal(issues[0].key, "app_alert_failed");
+  assert.equal(issues[0].severity, "critical");
+  assert.match(issues[0].title, /^1 order\(s\) never alerted - oldest #\S+ at Ichiban$/);
+});
+
+test("no status or arrival time recorded counts as live (unknown is not done)", () => {
+  const issues = evaluateHealth({ ...quiet, undeliveredAppAlerts: [alert({ order_status: null, received_at: null })] }, NOW);
+  assert.equal(issues.length, 1);
+});
+
+test("isLiveAlert uses the tablet's own window", () => {
+  assert.equal(isLiveAlert({ queued_at: minsAgo(10), received_at: minsAgo(STILL_ACTIONABLE_MS / 60000 - 1) }, NOW), true);
+  assert.equal(isLiveAlert({ queued_at: minsAgo(10), received_at: minsAgo(STILL_ACTIONABLE_MS / 60000 + 1) }, NOW), false);
 });
 
 test("the send_error is carried into the alert", () => {

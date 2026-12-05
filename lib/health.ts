@@ -17,6 +17,7 @@ import { cronIssues, staleCronJobs, type CronRunRow } from "@/lib/cron-liveness"
 import { collectZupplerApiHealth, zupplerApiIssues, type ZupplerApiHealth } from "./zuppler-health";
 import { collectRestaurantVolumes, volumeIssues, type RestaurantVolume } from "@/lib/volume-baseline";
 import { dueLabel, isScheduled } from "@/lib/order-display";
+import { STILL_ACTIONABLE_MS } from "@/lib/kiosk";
 
 export type IssueSeverity = "critical" | "warning";
 
@@ -126,6 +127,10 @@ export interface HealthSnapshot {
     restaurant_name: string | null;
     queued_at: string;
     send_error: string | null;
+    /** EF1c: the order's status; a completed or cancelled order is not owed an alert any more. */
+    order_status?: string | null;
+    /** EF1c: when the order arrived; past STILL_ACTIONABLE_MS nobody can act on it. */
+    received_at?: string | null;
   }[];
   /**
    * Restaurants onboarded onto the app with nowhere to send an alert - the
@@ -404,7 +409,7 @@ export function evaluateHealth(
   // just as loud.
   const undelivered = snap.undeliveredAppAlerts.filter((a) => {
     const mins = minutesSince(a.queued_at, now);
-    return mins !== null && mins >= thresholds.appUndeliveredMinutes;
+    return mins !== null && mins >= thresholds.appUndeliveredMinutes && isLiveAlert(a, now);
   });
   if (undelivered.length) {
     const oldest = undelivered.reduce((a, b) =>
@@ -939,12 +944,16 @@ async function collectSnapshotInner(): Promise<HealthSnapshot> {
   // App alerts that never reached a device. Recent window only, for the same
   // reason as the email one: a gap from last month that has been dealt with
   // should not keep raising itself every run.
-  const appSince = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
+  // EF1c: the same window the tablet's chime uses (STILL_ACTIONABLE_MS) -
+  // past it the order is dead however it got there, so a missed alert on it
+  // is history, not something to page about. evaluateHealth also drops
+  // completed and cancelled orders (isLiveAlert).
+  const appSince = new Date(Date.now() - STILL_ACTIONABLE_MS).toISOString();
   const { data: appRows } = await admin
     .from("print_jobs")
     // Deliberately does not ask what the printer did. The tablet is its own
     // delivery channel and is judged on its own.
-    .select("id, queued_at, send_error, orders(order_number, restaurants(name))")
+    .select("id, queued_at, send_error, orders(order_number, status, received_at, restaurants(name))")
     .eq("delivery", "app")
     .is("sent_at", null)
     .gte("queued_at", appSince)
@@ -956,6 +965,8 @@ async function collectSnapshotInner(): Promise<HealthSnapshot> {
     restaurant_name: j.orders?.restaurants?.name ?? null,
     queued_at: j.queued_at,
     send_error: j.send_error ?? null,
+    order_status: j.orders?.status ?? null,
+    received_at: j.orders?.received_at ?? null,
   }));
 
   const varianceSince = new Date(Date.now() - 7 * 86_400_000).toISOString();
@@ -1214,4 +1225,19 @@ export function acceptedElsewhereAt(
     if (!best || at > Date.parse(best)) best = o.accepted_at;
   }
   return best;
+}
+
+/**
+ * EF1c (2026-12-05): an undelivered app alert still matters only while its
+ * order is live - not completed, not cancelled, and inside the tablet's own
+ * STILL_ACTIONABLE_MS window (the rule order_unaccepted already uses). A
+ * missing status or arrival time is treated as live: unknown is not "done".
+ */
+export function isLiveAlert(
+  a: { order_status?: string | null; received_at?: string | null; queued_at: string },
+  now: Date
+): boolean {
+  if (a.order_status === "completed" || a.order_status === "cancelled") return false;
+  const at = Date.parse(a.received_at ?? a.queued_at);
+  return !Number.isFinite(at) || now.getTime() - at < STILL_ACTIONABLE_MS;
 }

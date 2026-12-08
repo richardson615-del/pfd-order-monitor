@@ -3,7 +3,8 @@ import { constantTimeEquals } from "@/lib/crm-auth";
 import { supabaseAdmin } from "@/lib/supabase-server";
 import { recordCronRun } from "@/lib/cron-liveness";
 import { ingestZupplerOrderByUuid } from "@/lib/zuppler-ingest";
-import { runPushWorker, supabasePushStore } from "@/lib/zuppler-push";
+import { runPushWorker, supabasePushStore, workerRunVerdict } from "@/lib/zuppler-push";
+import { readQuietDecision } from "@/lib/zuppler-quiet";
 import { autoPromotePush, recordWorkerRun, safely, supabaseAutoStore } from "@/lib/zuppler-auto-promote";
 
 export const dynamic = "force-dynamic";
@@ -17,7 +18,8 @@ export const maxDuration = 60;
  * again for ~50 s, so a queued order waits seconds. Rows are claimed with
  * FOR UPDATE SKIP LOCKED (claim_zuppler_push), so overlapping calls never
  * process the same delivery. In sync mode the queue is empty and this is a
- * cheap no-op. Counts only in the response.
+ * cheap no-op. ZQ1: in quiet hours one drain, returning when the queue is
+ * empty (lib/zuppler-quiet.ts). Counts only in the response.
  */
 export async function GET(req: NextRequest) {
   const expected = process.env.CRON_SECRET;
@@ -30,17 +32,24 @@ export async function GET(req: NextRequest) {
   }
 
   const owner = `push-worker:${Date.now().toString(36)}:${Math.random().toString(36).slice(2, 8)}`;
-  const summary = await runPushWorker({
-    store: supabasePushStore(),
-    ingest: (uuid, opts) => ingestZupplerOrderByUuid(uuid, opts),
-    owner,
-  });
+  // ZQ1: in quiet hours (no live Zuppler orders) one drain, and return when the queue is empty.
+  const quiet = (await readQuietDecision(supabaseAdmin()).catch(() => "full" as const)) !== "full";
+  const summary = await runPushWorker(
+    {
+      store: supabasePushStore(),
+      ingest: (uuid, opts) => ingestZupplerOrderByUuid(uuid, opts),
+      owner,
+    },
+    { quiet }
+  );
   await recordCronRun(supabaseAdmin(), "zuppler_push_worker", {
     ok: summary.failed === 0,
-    detail: `${summary.drains} drain(s): ${summary.claimed} claimed, ${summary.done} done, ${summary.retried} retry, ${summary.failed} failed`,
+    detail: `${quiet ? "quiet: " : ""}${summary.drains} drain(s): ${summary.claimed} claimed, ${summary.done} done, ${summary.retried} retry, ${summary.failed} failed`,
   });
   // ZA9: count this run, then sync -> async once healthy (or back to sync if the queue sticks).
-  await recordWorkerRun(summary.failed === 0);
+  // ZQ1: a quiet run on an empty queue is not recorded (neither ok nor failed).
+  const verdict = workerRunVerdict(summary);
+  if (verdict !== null) await recordWorkerRun(verdict);
   const autoPromote = await safely("push", () => autoPromotePush(supabaseAutoStore()));
   return NextResponse.json({ ok: summary.failed === 0, ...summary, auto_promote: { action: autoPromote.action, reason: (autoPromote as any).reason ?? null } });
 }

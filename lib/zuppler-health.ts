@@ -7,6 +7,7 @@
  *
  *   zuppler_api_auth_failing        critical  sign-in/refresh failed 3 runs in a row
  *   zuppler_poll_stale              critical  live, and no successful sweep for 5 min
+ *                                             (ZQ1: everyMin x 3 = 15 min in quiet hours)
  *   zuppler_search_shape_changed    critical  the latest sweep failed closed on a shape surprise
  *   order_missed_by_api:<uuid>      warning   webhook/email created it; a successful
  *                                             reconcile ran after and never saw it
@@ -26,6 +27,7 @@ import type { PollMode } from "./zuppler-poll";
 import { readPollMode } from "./zuppler-poll-store";
 import { PUSH_QUEUE_STUCK_MINUTES } from "./zuppler-push";
 import { recentAutoEvents } from "./zuppler-auto-promote";
+import { hasHotZupplerOrders, isQuietNow, pollStaleLimitMinutes, readQuietSettings } from "./zuppler-quiet";
 
 export const AUTH_FAILURE_RUNS = 3;
 export const POLL_STALE_MINUTES = 5;
@@ -55,6 +57,11 @@ export interface ZupplerApiHealth {
   autoEvents?: { kind: string; at: string; detail: string }[];
   /** ZA8: async webhook queue. Optional; absent raises nothing. */
   pushQueue?: { pending: number; oldestAt: string | null; failed24h: number } | null;
+  /**
+   * ZQ1: quiet-hours settings as stored (null = default) and whether this
+   * minute is quiet with no live Zuppler orders. Absent = daytime rules.
+   */
+  quiet?: { hours: string | null; everyMin: string | null; active: boolean };
 }
 
 const minutesSince = (iso: string | null, now: Date) => (iso ? (now.getTime() - Date.parse(iso)) / 60_000 : null);
@@ -104,7 +111,9 @@ export function zupplerApiIssues(z: ZupplerApiHealth | null | undefined, now: Da
 
   if (z.mode === "live") {
     const mins = minutesSince(z.lastSuccessAt, now);
-    if (mins === null || mins >= POLL_STALE_MINUTES) {
+    // ZQ1: the poller searches every 5th minute overnight; still critical when it trips.
+    const limit = z.quiet ? pollStaleLimitMinutes(now.getTime(), z.quiet.hours, z.quiet.everyMin, POLL_STALE_MINUTES) : POLL_STALE_MINUTES;
+    if (mins === null || mins >= limit) {
       out.push({
         key: "zuppler_poll_stale",
         severity: "critical",
@@ -152,7 +161,7 @@ export function zupplerApiHealthBlock(z: ZupplerApiHealth | null, now: Date) {
   if (!z) return null;
   const lag = z.lastSuccessAt ? Math.max(0, Math.round((now.getTime() - Date.parse(z.lastSuccessAt)) / 1000)) : null;
   const exp = z.tokenExpiresAt ? Math.round((Date.parse(z.tokenExpiresAt) - now.getTime()) / 1000) : null;
-  return { mode: z.mode, configured: z.configured, last_success_at: z.lastSuccessAt, lag_seconds: lag, token_expires_in_s: exp };
+  return { mode: z.mode, configured: z.configured, last_success_at: z.lastSuccessAt, lag_seconds: lag, token_expires_in_s: exp, quiet: Boolean(z.quiet?.active) };
 }
 
 const chunks = <T,>(xs: T[], n = 200) => Array.from({ length: Math.ceil(xs.length / n) }, (_, i) => xs.slice(i * n, i * n + n));
@@ -188,6 +197,9 @@ export async function collectZupplerApiHealth(admin: any = supabaseAdmin(), now:
     };
     z.pushQueue = await collectPushQueue(admin, now).catch(() => null);
     z.autoEvents = await recentAutoEvents(admin, now.getTime()).catch(() => []);
+    const qs = await readQuietSettings(admin);
+    const inQuiet = isQuietNow(now.getTime(), qs.hours);
+    z.quiet = { ...qs, active: inQuiet && !(await hasHotZupplerOrders(admin, now.getTime())) };
     if (mode === "off" || !lastReconcileOkAt) return z;
 
     const nowMs = now.getTime();

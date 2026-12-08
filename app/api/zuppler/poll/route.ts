@@ -6,6 +6,7 @@ import { zupplerApiSource } from "@/lib/zuppler-api";
 import { ingestZupplerOrderByUuid } from "@/lib/zuppler-ingest";
 import { runPoll } from "@/lib/zuppler-poll";
 import { supabasePollStore } from "@/lib/zuppler-poll-store";
+import { readQuietDecision } from "@/lib/zuppler-quiet";
 import { autoPromotePoll, safely, supabaseAutoStore } from "@/lib/zuppler-auto-promote";
 
 export const dynamic = "force-dynamic";
@@ -18,6 +19,7 @@ export const maxDuration = 60;
  * the order email kept as backups. Up to 3 sweeps ~20 s apart per call, one
  * poller at a time (lease in zuppler_poller_state), mode from
  * bridge_settings.zuppler_poll_mode (default shadow = ingest nothing).
+ * ZQ1: quiet hours (lib/zuppler-quiet.ts) skip most minutes overnight.
  * See lib/zuppler-poll.ts. Responds with counts only - never a token, a
  * customer or an order.
  */
@@ -38,12 +40,14 @@ export async function GET(req: NextRequest) {
     store: supabasePollStore(),
     source: zupplerApiSource(),
     ingest: (uuid, opts) => ingestZupplerOrderByUuid(uuid, opts),
+    // ZQ1: quiet hours (23:00-06:00 CT by default) - skip, or one sweep every 5th minute.
+    quiet: (t) => readQuietDecision(supabaseAdmin(), t),
   });
 
   const failed = summary.sweeps.filter((s) => !s.ok).length;
   const detail = summary.skipped
     ? `${summary.mode}: skipped (${summary.skipped})`
-    : `${summary.mode}: ${summary.sweeps.length} sweep(s), ${failed} failed, ${summary.sweeps.reduce((n, s) => n + s.hits, 0)} hit(s)${summary.hot ? `, hot ${summary.hot.read} read / ${summary.hot.capped} capped` : ""} in ${Date.now() - started} ms`;
+    : `${summary.mode}${summary.quiet === "slow_run" ? " (quiet)" : ""}: ${summary.sweeps.length} sweep(s), ${failed} failed, ${summary.sweeps.reduce((n, s) => n + s.hits, 0)} hit(s)${summary.hot ? `, hot ${summary.hot.read} read / ${summary.hot.capped} capped` : ""} in ${Date.now() - started} ms`;
   await recordCronRun(supabaseAdmin(), "zuppler_poll", { ok: failed === 0, detail });
 
   // ZA9: after a successful shadow run, promote to live once the clean
@@ -57,6 +61,7 @@ export async function GET(req: NextRequest) {
     ok: failed === 0,
     mode: summary.mode,
     skipped: summary.skipped ?? null,
+    quiet: summary.quiet ?? "full",
     auto_promote: autoPromote ? { action: autoPromote.action, reason: (autoPromote as any).reason ?? null } : null,
     sweeps: summary.sweeps.map((s) => ({ kind: s.kind, ok: s.ok, error: s.error, hits: s.hits, actions: s.actions, unknown_states: s.unknownStates, ingest: s.ingestResults })),
     // ZS1: the 2-minute hot re-read of live orders, and LoadOrder calls against the 60/min cap.

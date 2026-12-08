@@ -163,17 +163,25 @@ export async function drainPushQueue(deps: {
   return s;
 }
 
-/** Drain repeatedly inside one cron call so a queued delivery waits seconds, not a minute. */
+/**
+ * Drain repeatedly inside one cron call so a queued delivery waits seconds, not a minute.
+ *
+ * ZQ1 quiet hours (opts.quiet): one drain. Nothing claimed -> return at once
+ * (a delivery queued overnight then waits about a minute, under the 3-minute
+ * zuppler_push_queue_stuck limit). Something claimed -> keep draining until a
+ * drain claims nothing or the budget runs out.
+ */
 export async function runPushWorker(
   deps: Parameters<typeof drainPushQueue>[0] & { sleep?: (ms: number) => Promise<void> },
-  opts: { budgetMs?: number; idleMs?: number } = {}
-): Promise<DrainSummary & { drains: number }> {
+  opts: { budgetMs?: number; idleMs?: number; quiet?: boolean } = {}
+): Promise<DrainSummary & { drains: number; quiet: boolean }> {
   const now = deps.now ?? Date.now;
   const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
   const budget = opts.budgetMs ?? PUSH_WORKER_BUDGET_MS;
   const idle = opts.idleMs ?? PUSH_WORKER_IDLE_MS;
   const start = now();
-  const total = { claimed: 0, done: 0, retried: 0, failed: 0, drains: 0 };
+  const quiet = opts.quiet === true;
+  const total = { claimed: 0, done: 0, retried: 0, failed: 0, drains: 0, quiet };
   for (;;) {
     const d = await drainPushQueue(deps);
     total.drains++;
@@ -181,10 +189,24 @@ export async function runPushWorker(
     total.done += d.done;
     total.retried += d.retried;
     total.failed += d.failed;
+    if (quiet) {
+      if (d.claimed === 0 || now() - start >= budget) break;
+      continue;
+    }
     if (now() - start + idle >= budget) break;
     if (d.claimed < PUSH_CLAIM_BATCH) await sleep(idle);
   }
   return total;
+}
+
+/**
+ * ZQ1 + ZA9: what this worker run counts as in zuppler_worker_runs. A quiet
+ * run that found an empty queue is neither an ok run nor a failure (null =
+ * don't record), so quiet hours can't count for or against promotion.
+ */
+export function workerRunVerdict(s: Pick<DrainSummary, "claimed" | "failed"> & { quiet: boolean }): boolean | null {
+  if (s.quiet && s.claimed === 0) return null;
+  return s.failed === 0;
 }
 
 export function supabasePushStore(admin: any = supabaseAdmin()): PushStore {

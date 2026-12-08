@@ -1,7 +1,7 @@
 # Claude Code instruction package — ZX: Zuppler → CRM → Shipday only if needed (cutover readiness)
 
 Date: 2026-12-08 · Written by Claude (chat) for Nick · Repos: `pfd-order-monitor` (bridge) **first**, then `prs-crm`. The same file is in both repos' `docs/briefs/`.
-QUEUE: bridge row 41 (ZX1) · prs-crm row 572 (ZX2–ZX5).
+QUEUE: bridge row 41 (ZX1) · prs-crm row 577 (ZX2–ZX5).
 
 Nick, 2026-12-08:
 > "The goal is to eliminate the Zuppler sending it to Shipday. The goal of the flow is Zuppler to CRM, then we send to Shipday if needed."

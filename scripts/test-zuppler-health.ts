@@ -80,11 +80,11 @@ t("push silent: warning keyed per restaurant (ZA8's name replaces zuppler_channe
   assert.ok(!src("lib/zuppler-health.ts").includes("key: `zuppler_channel_silent"));
 });
 
-t("/api/health block: mode, configured, last success, lag and token expiry as numbers", () => {
+t("/api/health block: mode, configured, last success, lag and token expiry as numbers, ZQ1 quiet flag", () => {
   const b = zupplerApiHealthBlock(healthy({ lastSuccessAt: ago(1), tokenExpiresAt: new Date(NOW.getTime() + 3600_000).toISOString() }), NOW)!;
-  assert.deepEqual(b, { mode: "live", configured: true, last_success_at: ago(1), lag_seconds: 60, token_expires_in_s: 3600 });
+  assert.deepEqual(b, { mode: "live", configured: true, last_success_at: ago(1), lag_seconds: 60, token_expires_in_s: 3600, quiet: false });
   assert.equal(zupplerApiHealthBlock(null, NOW), null);
-  assert.deepEqual(Object.keys(b).sort(), ["configured", "lag_seconds", "last_success_at", "mode", "token_expires_in_s"]);
+  assert.deepEqual(Object.keys(b).sort(), ["configured", "lag_seconds", "last_success_at", "mode", "quiet", "token_expires_in_s"]);
 });
 
 t("evaluateHealth carries the ZA4 issues (so monitor_alerts and the CRM issues feed get them)", () => {

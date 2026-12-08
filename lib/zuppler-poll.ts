@@ -23,6 +23,7 @@ import type { FirstSeenVia } from "./canonical";
 import type { DetectedVia } from "./order-revisions";
 import type { ZupplerIngestResult } from "./zuppler-ingest";
 import type { ZupplerOrderSource } from "./zuppler-api";
+import type { QuietDecision } from "./zuppler-quiet";
 import { ZupplerAuthError, ZupplerHttpError, ZupplerShapeError, redact, type ZupplerSearchHit } from "./zuppler-api";
 
 export type PollMode = "off" | "shadow" | "live";
@@ -249,6 +250,8 @@ export interface PollDeps {
   now?: () => number;
   sleep?: (ms: number) => Promise<void>;
   owner?: string;
+  /** ZQ1: this run's quiet-hours decision (lib/zuppler-quiet.ts). Absent = always full. */
+  quiet?: (nowMs: number) => Promise<QuietDecision>;
 }
 
 export interface SweepSummary {
@@ -271,7 +274,9 @@ export interface HotSummary {
 
 export interface PollSummary {
   mode: PollMode;
-  skipped?: "off" | "not_configured" | "running";
+  skipped?: "off" | "not_configured" | "running" | "quiet";
+  /** ZQ1: full, slow_run (one sweep, no hot pass) or slow_skip (no Zuppler call). */
+  quiet?: QuietDecision;
   sweeps: SweepSummary[];
   /** ZS1: the hot re-read (live mode only). */
   hot?: HotSummary;
@@ -443,7 +448,14 @@ export async function hotPass(deps: PollDeps, budget: LoadBudget, summary: HotSu
   if (done.length && deps.store.markReread) await deps.store.markReread(done, now());
 }
 
-/** One cron invocation: up to 3 sweeps ~20 s apart under one lease. */
+/**
+ * One cron invocation: up to 3 sweeps ~20 s apart under one lease.
+ *
+ * ZQ1 quiet hours: slow_skip returns before the lease with no Zuppler call;
+ * slow_run does one sweep (live window from the last success minus the
+ * overlap, so nothing placed during a skip is lost; reconcile on its usual
+ * 15-min rule) and no hot pass - there are no hot orders by definition.
+ */
 export async function runPoll(deps: PollDeps, opts: { maxSweeps?: number; budgetMs?: number; gapMs?: number; loadCap?: number; hotDeadlineMs?: number } = {}): Promise<PollSummary> {
   const now = deps.now ?? Date.now;
   const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
@@ -455,6 +467,20 @@ export async function runPoll(deps: PollDeps, opts: { maxSweeps?: number; budget
   const mode = await deps.store.getMode();
   if (mode === "off") return { mode, skipped: "off", sweeps: [] };
   if (!deps.source.configured()) return { mode, skipped: "not_configured", sweeps: [] };
+
+  let quiet: QuietDecision = "full";
+  if (deps.quiet) {
+    try {
+      quiet = await deps.quiet(now());
+    } catch (err) {
+      console.error("zuppler poll: quiet decision failed, running full -", failureReason(err));
+    }
+  }
+  if (quiet === "slow_skip") {
+    console.log("zuppler poll: quiet - skipped");
+    return { mode, skipped: "quiet", quiet, sweeps: [] };
+  }
+  const slow = quiet === "slow_run";
 
   const t0 = now();
   if (!(await deps.store.tryLease(owner, t0, t0 + LEASE_MS))) {
@@ -469,7 +495,7 @@ export async function runPoll(deps: PollDeps, opts: { maxSweeps?: number; budget
   try {
     const mapped = await deps.store.mappedZupplerIds();
     let reconciled = false;
-    for (let i = 0; i < maxSweeps; i++) {
+    for (let i = 0; i < (slow ? 1 : maxSweeps); i++) {
       if (i > 0) {
         if (now() - t0 + gap > budget) break;
         await sleep(gap);
@@ -489,9 +515,11 @@ export async function runPoll(deps: PollDeps, opts: { maxSweeps?: number; budget
         if (rec.ok) await deps.store.setReconciled(startedRec);
       }
 
-      // ZS1: orders the sweeps just loaded count as read; then the hot pass.
+      // ZS1: orders the sweeps just loaded count as read; then the hot pass (not on a ZQ1 slow run).
       if (mode === "live") {
         if (loaded.length && deps.store.markReread) await deps.store.markReread(loaded, now());
+      }
+      if (mode === "live" && !slow) {
         try {
           await hotPass(deps, loads, hot, deadline);
         } catch (err) {
@@ -502,8 +530,10 @@ export async function runPoll(deps: PollDeps, opts: { maxSweeps?: number; budget
   } finally {
     await deps.store.releaseLease(owner).catch(() => undefined);
   }
+  if (slow) console.log(`zuppler poll: quiet - ${sweeps.filter((s) => s.kind === "live").length} sweep, ${sweeps.reduce((n, s) => n + s.hits, 0)} hits`);
   return {
     mode,
+    quiet,
     sweeps,
     ...(mode === "live" ? { hot, loads: { made: loads.loads, cap: loads.cap, capped: loads.capped } } : {}),
   };

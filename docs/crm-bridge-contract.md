@@ -1,6 +1,6 @@
 # CRM bridge contract
 
-Contract version: **2026-12-05.1** (EF1c: `app_alert_failed` counts live orders only - not completed, not cancelled, inside the tablet's 6 h `STILL_ACTIONABLE_MS`; 2026-12-04.1 was EA1: PFD Partner phones count as an alert device - roster `destinations` may include `"partner_app"`, `restaurant_no_app_device` / `tablet_not_watching` read `app_push_tokens`, `app_alert_failed` title names the oldest order, orders carry `accepted_via` (migration 078); 2026-12-02.2 was ZS4: "Zuppler write-back" - `POST /api/crm/orders/:id/zuppler-edit`, off by default; 2026-12-02.1 was ZS1: "Order changes" - `GET /api/crm/order-changes`, `revision` + `last_change` on order rows, Zuppler item/time changes reach the kitchen; 2026-12-01.4 was ZA9: auto-promote issues + scoreboard `auto_lines`; 2026-12-01.3 was ZA8: Zuppler push queue + `GET /api/crm/zuppler-scoreboard` + `zuppler_push_queue_stuck`; 2026-12-01.2 was ZA4: Zuppler API issue keys + `/api/health` `zuppler_api`; 2026-12-01.1 was ZA2 `arrival.via = "api"`, Zuppler API poller; 2026-11-28.3 was AR2 email arrival times, 2026-11-28.2 AR1 order arrival, 2026-11-28.1 ED3 `update_customer`). Versions are the
+Contract version: **2026-12-08.1** (ZQ1: `/api/health` `zuppler_api.quiet`, and `zuppler_poll_stale` allows 15 min during Zuppler quiet hours; 2026-12-05.1 was EF1c: `app_alert_failed` counts live orders only - not completed, not cancelled, inside the tablet's 6 h `STILL_ACTIONABLE_MS`; 2026-12-04.1 was EA1: PFD Partner phones count as an alert device - roster `destinations` may include `"partner_app"`, `restaurant_no_app_device` / `tablet_not_watching` read `app_push_tokens`, `app_alert_failed` title names the oldest order, orders carry `accepted_via` (migration 078); 2026-12-02.2 was ZS4: "Zuppler write-back" - `POST /api/crm/orders/:id/zuppler-edit`, off by default; 2026-12-02.1 was ZS1: "Order changes" - `GET /api/crm/order-changes`, `revision` + `last_change` on order rows, Zuppler item/time changes reach the kitchen; 2026-12-01.4 was ZA9: auto-promote issues + scoreboard `auto_lines`; 2026-12-01.3 was ZA8: Zuppler push queue + `GET /api/crm/zuppler-scoreboard` + `zuppler_push_queue_stuck`; 2026-12-01.2 was ZA4: Zuppler API issue keys + `/api/health` `zuppler_api`; 2026-12-01.1 was ZA2 `arrival.via = "api"`, Zuppler API poller; 2026-11-28.3 was AR2 email arrival times, 2026-11-28.2 AR1 order arrival, 2026-11-28.1 ED3 `update_customer`). Versions are the
 date of the change plus a counter for that day. Before ED3 this file carried
 no version; every change is additive unless its section says otherwise, and
 a bridge older than a change answers its new action with 400
@@ -378,7 +378,9 @@ one.
   token refresh failed 3 runs in a row; "Zuppler API login broken; orders
   falling back to webhook/email".
 - `zuppler_poll_stale` (critical): the poller is `live` and no search has
-  succeeded for 5 minutes.
+  succeeded for 5 minutes (ZQ1, 2026-12-08: 15 minutes - 3 x
+  `zuppler_quiet_poll_every_min` - during Zuppler quiet hours, 23:00-06:00
+  America/Chicago by default, when the poller searches every 5th minute).
 - `zuppler_search_shape_changed` (critical): the newest search failed closed
   on a response shape the bridge doesn't recognise; nothing was ingested from
   it.
@@ -432,8 +434,11 @@ issues feed and arrival data look the same as in sync mode (the default,
 which ingests in the request).
 
 `GET /api/health` also carries `zuppler_api`:
-`{ mode, configured, last_success_at, lag_seconds, token_expires_in_s }`
-(`null` when the database can't be read). It is informational and never
+`{ mode, configured, last_success_at, lag_seconds, token_expires_in_s, quiet }`
+(`null` when the database can't be read). `quiet` (boolean, ZQ1 2026-12-08,
+additive) is true when this minute is inside Zuppler quiet hours and no open
+Zuppler order is due from 1 h ago to 3 h ahead, so the poller is searching
+every 5th minute instead of every minute. It is informational and never
 one of the 503 `checks`.
 
 Ticket issues — `job_stuck:<job id>` (queued, claimed **or held** past ten

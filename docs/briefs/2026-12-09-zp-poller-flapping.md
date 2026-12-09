@@ -96,3 +96,13 @@ ZP2 fix:
 - A failed reconcile is due again after `RECONCILE_RETRY_MS` (5 min) instead of on the next run. A good one still waits the full 15.
 
 Check after deploy: count `sweep failed ... 429` lines per 10 min against the five-run sample above, plus `/api/health` lag. If 429s continue at the same rate, next step is fewer sweeps per run (3 → 2, or 1), then ask Jerry for the search rate limit.
+
+## 8. After ZP2 (2026-12-09 20:36-20:49 UTC) - Zuppler is blocking the bridge user, not just throttling bursts
+
+FACT: on ZP2's deploy every run makes **one** search call and gets `429` in about 1.5 s: 14 runs in a row, 1 call a minute. So the 429 isn't from our burst rate. It's a quota or block on the bridge's Zuppler user. That's either a longer window (hourly or daily) that the old retry storm used up, or a limit Zuppler set on purpose.
+
+ZP2 still stands (it's strictly less load). Orders are unaffected: the webhook and email backups deliver every Zuppler order. Ticket #3872 will now stay open steadily instead of flapping until Zuppler's limit resets or is raised.
+
+Next:
+- Ask Zuppler (Jerry): what is the order-search rate limit and window for the bridge user, and is it blocked?
+- If it recovers on its own, check the call rate against the limit before going back to 3 sweeps a run.

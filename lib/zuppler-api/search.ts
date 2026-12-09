@@ -169,12 +169,14 @@ async function postPage(deps: SearchDeps, body: unknown, counter: { calls: numbe
       }
       lastStatus = res.status;
       lastWhy = `search answered ${res.status}`;
-      if (!isRetryable(res.status)) break;
+      // ZP2: a 429 is Zuppler asking us to slow down - retrying at once only
+      // spends more of the same limit. Fail the page; the next run tries again.
+      if (res.status === 429 || !isRetryable(res.status)) break;
     } catch (err) {
       if (!(err instanceof ZupplerHttpError)) throw err; // auth / shape: final
       lastStatus = err.status;
       lastWhy = err.message;
-      if (!isRetryable(err.status)) break;
+      if (err.status === 429 || !isRetryable(err.status)) break;
     }
     if (attempt < MAX_TRIES) await sleep(backoffMs(attempt, deps.random));
   }

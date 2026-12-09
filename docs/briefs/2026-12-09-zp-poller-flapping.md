@@ -79,4 +79,20 @@ The production bridge DB and the CRM write key can't be reached from the chat se
 - `/api/health` `zuppler_api.last_failure_at` / `last_failure_error` (contract 2026-12-09.3).
 - `zds request {...}`: one log line per ZDS call with method, path, header names, query keys, body key names, `key_location` and status. **Names only, never a value.** This answers §4 for the next call. The 11 earlier rows still need the DB or a `/api/crm/zds/requests` read.
 
-Still open (ZP2): the root-cause fix (a / b / c) once the logs show which it is.
+## 7. ZP2 - the cause is (a): Zuppler answers the search with 429 (2026-12-09)
+
+FACT (Vercel logs on ZP1's deploy, 20:21-20:26 UTC, five runs):
+- `zuppler poll: sweep failed {"kind":"live","error":"http 429: search answered 429"}` and the same for `reconcile`.
+- Runs: 3 sweeps / 2 failed; 3 / 3 failed; 3 / 3 failed; 2 / 1 failed (the one that got through read 115 hits); 2 / 2 failed.
+
+So Zuppler is rate-limiting the search (its limit is still UNKNOWN; ZA0 saw no 429 at ~2 calls a minute). Our own retries made it worse:
+- `postPage` retried each 429 up to 3 times within 1-2 s.
+- A failed reconcile stayed due, so **every** run added a multi-page reconcile search (about 7 batches of 10 restaurants, plus pages) on top of 3 live sweeps.
+- After a 429 the run kept going: more sweeps and the reconcile.
+
+ZP2 fix:
+- `searchOrders` doesn't retry a 429; the page fails at once (5xx, network and timeout are still retried).
+- A live or reconcile sweep that failed with a 429 ends the run: no more sweeps, no reconcile. The next run's live window still starts at the last success minus the 10-min overlap, so nothing is lost.
+- A failed reconcile is due again after `RECONCILE_RETRY_MS` (5 min) instead of on the next run. A good one still waits the full 15.
+
+Check after deploy: count `sweep failed ... 429` lines per 10 min against the five-run sample above, plus `/api/health` lag. If 429s continue at the same rate, next step is fewer sweeps per run (3 → 2, or 1), then ask Jerry for the search rate limit.

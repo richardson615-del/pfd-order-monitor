@@ -9,8 +9,11 @@ import {
   classifyHit,
   liveWindow,
   parseMode,
+  isRateLimited,
   reconcileDue,
   reconcileWindow,
+  RECONCILE_EVERY_MS,
+  RECONCILE_RETRY_MS,
   runPoll,
   shadowComparison,
   LIVE_AHEAD_MS,
@@ -22,7 +25,7 @@ import {
 } from "../lib/zuppler-poll";
 import { fastDuplicateDecision } from "../lib/zuppler-webhook-fastpath";
 import { orderArrival } from "../lib/order-arrival";
-import { ZupplerAuthError, ZupplerShapeError, type ZupplerSearchHit } from "../lib/zuppler-api";
+import { ZupplerAuthError, ZupplerHttpError, ZupplerShapeError, type ZupplerSearchHit } from "../lib/zuppler-api";
 import type { ZupplerIngestResult } from "../lib/zuppler-ingest";
 
 let passed = 0;
@@ -295,6 +298,42 @@ t("ZP: a failed sweep logs one line with the redacted reason only; the poll rout
   assert.ok(failed[0].includes('"kind":"live"') && failed[0].includes('"error":"auth:'), failed[0]);
   const route = readFileSync(new URL("../app/api/zuppler/poll/route.ts", import.meta.url), "utf8");
   assert.ok(route.includes("console.log(`zuppler poll run: ${detail}`);"));
+});
+
+t("ZP2: a 429 on the live sweep ends the run - no reconcile, no more sweeps, high-water kept", async () => {
+  const { s, store } = memStore({ mode: "live", highWater: T0 - 2 * M, lastReconcile: null });
+  const { source, searches } = fakeSource(() => new ZupplerHttpError("search answered 429", 429));
+  let now = T0;
+  const quiet = console.error;
+  console.error = () => {};
+  try {
+    const r = await runPoll({ store, source, ingest: fakeIngest().ingest, now: () => now, sleep: async (ms) => void (now += ms) });
+    assert.deepEqual(r.sweeps.map((x) => x.kind), ["live"]);
+    assert.equal(searches.length, 1);
+    assert.ok(isRateLimited(r.sweeps[0]));
+  } finally {
+    console.error = quiet;
+  }
+  assert.equal(s.highWater, T0 - 2 * M);
+});
+
+t("ZP2: a failed reconcile is due again in 5 min, not on the next run; a good one waits the full 15", async () => {
+  // reconcile fails (500), live sweeps fine
+  const { s, store } = memStore({ mode: "shadow", lastReconcile: null });
+  const { source } = fakeSource((from, to) => (to.getTime() - from.getTime() > 3 * 24 * 60 * M ? new ZupplerHttpError("search answered 500", 500) : []));
+  const quiet = console.error;
+  console.error = () => {};
+  try {
+    await runPoll({ store, source, ingest: fakeIngest().ingest, now: () => T0 }, once);
+  } finally {
+    console.error = quiet;
+  }
+  assert.equal(s.lastReconcile, T0 - RECONCILE_EVERY_MS + RECONCILE_RETRY_MS);
+  assert.equal(reconcileDue(T0 + M, s.lastReconcile), false, "not on the next run");
+  assert.equal(reconcileDue(T0 + RECONCILE_RETRY_MS, s.lastReconcile), true, "due after 5 min");
+  const { s: ok, store: okStore } = memStore({ mode: "shadow", lastReconcile: null });
+  await runPoll({ store: okStore, source: fakeSource(() => []).source, ingest: fakeIngest().ingest, now: () => T0 }, once);
+  assert.equal(ok.lastReconcile, T0);
 });
 
 t("one order's ingest error is counted, not fatal; the run still succeeds and advances", async () => {

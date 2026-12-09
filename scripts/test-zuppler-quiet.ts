@@ -332,7 +332,8 @@ t("wiring: poll route passes the decision; contract bumped and documents quiet",
   const route = src("app/api/zuppler/poll/route.ts");
   assert.ok(route.includes("quiet: (t) => readQuietDecision(supabaseAdmin(), t),"));
   const c = src("docs/crm-bridge-contract.md");
-  assert.ok(c.startsWith("# CRM bridge contract\n\nContract version: **2026-12-08.1** (ZQ1"));
+  // ZX1 (2026-12-09.1) bumped the version; ZQ1 stays recorded in the history.
+  assert.ok(/^# CRM bridge contract\n\nContract version: \*\*2026-12-\d\d\.\d\*\* \(/.test(c) && c.includes("2026-12-08.1 was ZQ1"));
   assert.ok(c.includes("token_expires_in_s, quiet }"));
   assert.ok(!src("vercel.json").includes("zuppler_quiet"), "crons unchanged");
 });

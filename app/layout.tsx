@@ -1,5 +1,4 @@
 import type { Metadata, Viewport } from "next";
-import { Sora } from "next/font/google";
 import localFont from "next/font/local";
 import "./globals.css";
 import ServiceWorkerRegister from "@/components/ServiceWorkerRegister";
@@ -12,12 +11,16 @@ import ZoomLock from "@/components/ZoomLock";
  * wordmark - the things somebody reads across a room. Same pair as
  * prs-crm src/app/layout.tsx.
  *
- * Geist is self-hosted (app/fonts, OFL - licence beside it) rather than
- * loaded from next/font/google: Next 14.2's Google font list predates it,
- * and the `geist` npm package would mean a package change in a clone whose
- * node_modules the lanes share. Both are subset and served from our own
- * origin by next/font, so a cheap tablet on restaurant wifi never waits on
- * a third-party font host.
+ * Both are self-hosted (app/fonts, OFL - licences beside them) and loaded
+ * with next/font/local, never next/font/google. Geist: Next 14.2's Google
+ * font list predates it, and the `geist` npm package would mean a package
+ * change in a clone whose node_modules the lanes share. Sora: the Google
+ * loader fetches Google's CSS at build time and broke CI on 2026-12-08
+ * ("Cannot read properties of null (reading '1')" in its loader), so the
+ * build no longer depends on fonts.googleapis.com. Sora files are the
+ * Fontsource latin subset, weights 600 and 700. Both are served from our own
+ * origin, so a cheap tablet on restaurant wifi never waits on a third-party
+ * font host.
  *
  * --font-brand is kept as an alias of --font-heading (globals.css) so the
  * mark and every existing rule keep working.
@@ -29,9 +32,11 @@ const sans = localFont({
   display: "swap",
 });
 
-const heading = Sora({
-  subsets: ["latin"],
-  weight: ["600", "700"],
+const heading = localFont({
+  src: [
+    { path: "./fonts/Sora-SemiBold.woff2", weight: "600", style: "normal" },
+    { path: "./fonts/Sora-Bold.woff2", weight: "700", style: "normal" },
+  ],
   variable: "--font-heading",
   display: "swap",
 });

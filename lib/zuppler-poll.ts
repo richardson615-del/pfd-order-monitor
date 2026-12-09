@@ -326,6 +326,8 @@ async function sweep(deps: PollDeps, mode: PollMode, kind: SweepKind, window: { 
       hits = (await deps.source.search({ restaurantIds: mapped, from: window.from, to: window.to })).hits;
     } catch (err) {
       run.error = summary.error = failureReason(err);
+      // ZP: failed sweeps used to reach only zuppler_poll_runs; log the redacted reason so they show in Vercel logs.
+      console.error("zuppler poll: sweep failed", JSON.stringify({ kind, error: run.error }));
       await finish();
       return summary;
     }

@@ -161,7 +161,20 @@ export function zupplerApiHealthBlock(z: ZupplerApiHealth | null, now: Date) {
   if (!z) return null;
   const lag = z.lastSuccessAt ? Math.max(0, Math.round((now.getTime() - Date.parse(z.lastSuccessAt)) / 1000)) : null;
   const exp = z.tokenExpiresAt ? Math.round((Date.parse(z.tokenExpiresAt) - now.getTime()) / 1000) : null;
-  return { mode: z.mode, configured: z.configured, last_success_at: z.lastSuccessAt, lag_seconds: lag, token_expires_in_s: exp, quiet: Boolean(z.quiet?.active) };
+  // ZP (2026-12-09): the latest failed sweep newer than the last success - its
+  // redacted reason (failureReason: "http 429: ...", "auth: ...") so a person
+  // can see why the poller is behind without database access. Null when the
+  // last sweep succeeded.
+  return {
+    mode: z.mode,
+    configured: z.configured,
+    last_success_at: z.lastSuccessAt,
+    lag_seconds: lag,
+    token_expires_in_s: exp,
+    quiet: Boolean(z.quiet?.active),
+    last_failure_at: z.lastFailure?.at ?? null,
+    last_failure_error: z.lastFailure ? z.lastFailure.error.slice(0, 200) : null,
+  };
 }
 
 const chunks = <T,>(xs: T[], n = 200) => Array.from({ length: Math.ceil(xs.length / n) }, (_, i) => xs.slice(i * n, i * n + n));

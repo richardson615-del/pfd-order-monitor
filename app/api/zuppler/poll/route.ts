@@ -48,6 +48,8 @@ export async function GET(req: NextRequest) {
   const detail = summary.skipped
     ? `${summary.mode}: skipped (${summary.skipped})`
     : `${summary.mode}${summary.quiet === "slow_run" ? " (quiet)" : ""}: ${summary.sweeps.length} sweep(s), ${failed} failed, ${summary.sweeps.reduce((n, s) => n + s.hits, 0)} hit(s)${summary.hot ? `, hot ${summary.hot.read} read / ${summary.hot.capped} capped` : ""} in ${Date.now() - started} ms`;
+  // ZP: one line per run (counts only) so the run cadence and failed sweeps show in Vercel logs.
+  console.log(`zuppler poll run: ${detail}`);
   await recordCronRun(supabaseAdmin(), "zuppler_poll", { ok: failed === 0, detail });
 
   // ZA9: after a successful shadow run, promote to live once the clean

@@ -1,6 +1,6 @@
 # CRM bridge contract
 
-Contract version: **2026-12-09.1** (ZX1: "Zuppler status" - `POST /api/crm/orders/:id/zuppler-status` {confirm|prepare|pickup|delivery}, off by default (records `would_send`), issue keys `zuppler_status_failing:<uuid>` / `zuppler_status_down`, migration 079; 2026-12-08.1 was ZQ1: `/api/health` `zuppler_api.quiet`, and `zuppler_poll_stale` allows 15 min during Zuppler quiet hours; 2026-12-05.1 was EF1c: `app_alert_failed` counts live orders only - not completed, not cancelled, inside the tablet's 6 h `STILL_ACTIONABLE_MS`; 2026-12-04.1 was EA1: PFD Partner phones count as an alert device - roster `destinations` may include `"partner_app"`, `restaurant_no_app_device` / `tablet_not_watching` read `app_push_tokens`, `app_alert_failed` title names the oldest order, orders carry `accepted_via` (migration 078); 2026-12-02.2 was ZS4: "Zuppler write-back" - `POST /api/crm/orders/:id/zuppler-edit`, off by default; 2026-12-02.1 was ZS1: "Order changes" - `GET /api/crm/order-changes`, `revision` + `last_change` on order rows, Zuppler item/time changes reach the kitchen; 2026-12-01.4 was ZA9: auto-promote issues + scoreboard `auto_lines`; 2026-12-01.3 was ZA8: Zuppler push queue + `GET /api/crm/zuppler-scoreboard` + `zuppler_push_queue_stuck`; 2026-12-01.2 was ZA4: Zuppler API issue keys + `/api/health` `zuppler_api`; 2026-12-01.1 was ZA2 `arrival.via = "api"`, Zuppler API poller; 2026-11-28.3 was AR2 email arrival times, 2026-11-28.2 AR1 order arrival, 2026-11-28.1 ED3 `update_customer`). Versions are the
+Contract version: **2026-12-09.2** (ZX6a: "ZDS receiver (capture)" - `ANY /api/zds/...` records every DataDreamers-market request redacted in `zds_inbound_requests` (never an order), `GET /api/crm/zds/requests`, `/api/health` `zds`, migration 080; 2026-12-09.1 was ZX1: "Zuppler status" - `POST /api/crm/orders/:id/zuppler-status` {confirm|prepare|pickup|delivery}, off by default (records `would_send`), issue keys `zuppler_status_failing:<uuid>` / `zuppler_status_down`, migration 079; 2026-12-08.1 was ZQ1: `/api/health` `zuppler_api.quiet`, and `zuppler_poll_stale` allows 15 min during Zuppler quiet hours; 2026-12-05.1 was EF1c: `app_alert_failed` counts live orders only - not completed, not cancelled, inside the tablet's 6 h `STILL_ACTIONABLE_MS`; 2026-12-04.1 was EA1: PFD Partner phones count as an alert device - roster `destinations` may include `"partner_app"`, `restaurant_no_app_device` / `tablet_not_watching` read `app_push_tokens`, `app_alert_failed` title names the oldest order, orders carry `accepted_via` (migration 078); 2026-12-02.2 was ZS4: "Zuppler write-back" - `POST /api/crm/orders/:id/zuppler-edit`, off by default; 2026-12-02.1 was ZS1: "Order changes" - `GET /api/crm/order-changes`, `revision` + `last_change` on order rows, Zuppler item/time changes reach the kitchen; 2026-12-01.4 was ZA9: auto-promote issues + scoreboard `auto_lines`; 2026-12-01.3 was ZA8: Zuppler push queue + `GET /api/crm/zuppler-scoreboard` + `zuppler_push_queue_stuck`; 2026-12-01.2 was ZA4: Zuppler API issue keys + `/api/health` `zuppler_api`; 2026-12-01.1 was ZA2 `arrival.via = "api"`, Zuppler API poller; 2026-11-28.3 was AR2 email arrival times, 2026-11-28.2 AR1 order arrival, 2026-11-28.1 ED3 `update_customer`). Versions are the
 date of the change plus a counter for that day. Before ED3 this file carried
 no version; every change is additive unless its section says otherwise, and
 a bridge older than a change answers its new action with 400
@@ -1813,6 +1813,73 @@ tablet (not in the CRM list shape).
 **Not in this version:** revisions for phone-order updates (OE2 keeps its
 `raw_payload.last_update`; `source: phone` is reserved), the CRM -> Zuppler
 write (ZS4), the payments check (ZS3).
+
+## ZDS receiver (capture) (ZX6a, 2026-12-09, migration 080)
+
+Brief `docs/briefs/2026-12-09-zx6-zds-receiver.md` §ZX6a. A Zuppler delivery
+market of type **DataDreamers** whose Base URL is
+`https://pfd-order-monitor.vercel.app/api/zds` sends its calls here. The
+paths, bodies and expected replies are not known yet, so for now the bridge
+only **records** them. **It never creates an order**; ZX6b builds the real
+receiver from these captures.
+
+**Inbound (Zuppler -> bridge), not a CRM call.** Any method, `/api/zds` and
+anything under it. The Location Key (`ZDS_LOCATION_KEY`) is looked for in
+every header (whole value, `Bearer|Token <k>`, `name=<k>`, Basic user or
+password), then the query, then the body.
+
+| situation | reply |
+|---|---|
+| key found, `bridge_settings.zds_capture_reply = ok` (default) | 200 `{ "success": true }` |
+| key found, `zds_capture_reply = unavailable` | 422 `{ "success": false, "available": false, "error": "delivery_unavailable" }` |
+| no / wrong key | 401 `{ "success": false, "error": "unauthorized" }` |
+| `ZDS_LOCATION_KEY` unset | 503 `{ "success": false, "error": "zds_not_configured" }` |
+
+Every request is stored, including 401 / 503 ones (`auth_ok = false`). A
+storage failure never changes the reply. `HEAD` gets the status only.
+
+**Read the captures (CRM key):**
+
+```
+GET /api/crm/zds/requests?limit=50        (Bearer CRM_WRITE_KEY; limit 1-200)
+
+{
+  "generated_at": "2026-12-09T20:00:00.000Z",
+  "limit": 50,
+  "requests": [
+    {
+      "id": 12,
+      "received_at": "2026-12-09T19:58:01.000Z",
+      "method": "POST",
+      "path": "/orders",                     // after /api/zds; "/" = the Base URL itself
+      "query_keys": ["vendor_id"],           // names only
+      "header_names": ["authorization", "content-type", "user-agent"],   // names only
+      "content_type": "application/json",
+      "body_format": "json",                 // json | form | text | empty
+      "body_json": { "customer": { "name": "Ann", "phone": "[redacted]" }, "api_key": "[redacted]" },
+      "body_text": null,                     // non-JSON bodies, at most 64 KB
+      "size_bytes": 1834,
+      "truncated": false,                    // body over 256 KB was cut before parsing
+      "key_location": "header",              // header | query | body | none
+      "auth_ok": true,
+      "reply_mode": "ok",                    // ok | unavailable
+      "response_status": 200
+    }
+  ]
+}
+```
+
+**Redaction (at write time).** Stored as `"[redacted]"`: any value equal to
+the Location Key; the value of any field named like
+`key|token|secret|authorization|password`; the value of any field named like
+a phone or email; any email address or formatted phone number inside any
+string. Names and addresses are kept (the receiver needs them to map orders).
+Header and query **values** are never stored. Rows older than **14 days** are
+deleted.
+
+**Health.** `/api/health` gains `zds: { requests_24h, last_at,
+auth_failures_24h }` (numbers and one timestamp; `null` until migration 080
+is in). Informational, never a 503 check.
 
 ## Email delivery (Automatic Email Manager restaurants)
 

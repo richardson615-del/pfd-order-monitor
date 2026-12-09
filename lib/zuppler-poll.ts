@@ -33,6 +33,15 @@ export const LIVE_OVERLAP_MS = 10 * 60_000;
 export const LIVE_MAX_LOOKBACK_MS = 24 * 3600_000;
 export const LIVE_AHEAD_MS = 48 * 3600_000;
 export const RECONCILE_EVERY_MS = 15 * 60_000;
+/**
+ * ZP2: a failed reconcile is retried after this long, not on the very next
+ * run. A failed reconcile used to stay "due", so every minute added a full
+ * multi-page search on top of the live sweeps while Zuppler was answering 429.
+ */
+export const RECONCILE_RETRY_MS = 5 * 60_000;
+
+/** ZP2: a sweep that failed because Zuppler rate-limited the search. */
+export const isRateLimited = (s: { ok: boolean; error: string | null }) => !s.ok && (s.error ?? "").startsWith("http 429");
 export const RECONCILE_BACK_MS = 24 * 3600_000;
 export const RECONCILE_AHEAD_MS = 7 * 24 * 3600_000;
 export const SWEEPS_PER_RUN = 3;
@@ -508,13 +517,19 @@ export async function runPoll(deps: PollDeps, opts: { maxSweeps?: number; budget
       const live = await sweep(deps, mode, "live", liveWindow(startedLive, state.liveHighWater), mapped, loads, loaded);
       sweeps.push(live);
       if (live.ok) await deps.store.setHighWater(startedLive);
+      // ZP2: rate-limited - no reconcile, no more sweeps this run. The next
+      // run's live window still starts from the last success, so nothing is lost.
+      if (isRateLimited(live)) break;
 
       if (!reconciled && reconcileDue(now(), state.lastReconcileAt)) {
         reconciled = true;
         const startedRec = now();
         const rec = await sweep(deps, mode, "reconcile", reconcileWindow(startedRec), mapped, loads, loaded);
         sweeps.push(rec);
+        // ZP2: on failure, due again in RECONCILE_RETRY_MS instead of every run.
         if (rec.ok) await deps.store.setReconciled(startedRec);
+        else await deps.store.setReconciled(startedRec - RECONCILE_EVERY_MS + RECONCILE_RETRY_MS);
+        if (isRateLimited(rec)) break;
       }
 
       // ZS1: orders the sweeps just loaded count as read; then the hot pass (not on a ZQ1 slow run).

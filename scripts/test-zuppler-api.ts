@@ -390,7 +390,7 @@ t("fail closed: a schema surprise on any page throws ZupplerShapeError", async (
   }
 });
 
-t("400 is final (no retry); 429 then 200 succeeds after a backoff", async () => {
+t("400 is final (no retry); 503 then 200 succeeds after a backoff; ZP2: 429 is final (no retry)", async () => {
   const { store } = memStore({ accessToken: FAKE_ACCESS, expiresAt: T0 + 20 * H, refreshedAt: T0 });
   let n = 0;
   const { f } = fakeFetch(() => (n++, json({}, 400)));
@@ -398,13 +398,23 @@ t("400 is final (no retry); 429 then 200 succeeds after a backoff", async () => 
   assert.equal(n, 1);
   let m = 0;
   const waits: number[] = [];
-  const { f: g } = fakeFetch(() => (m++ === 0 ? json({}, 429) : json(page(2))));
+  const { f: g } = fakeFetch(() => (m++ === 0 ? json({}, 503) : json(page(2))));
   const r = await searchOrders(
     { restaurantIds: [1], from: new Date(T0 - H), to: new Date(T0) },
     { fetch: g, auth: auth(store, g), sleep: async (ms) => void waits.push(ms), random: () => 0.5 }
   );
   assert.equal(r.hits.length, 2);
   assert.deepEqual(waits, [250]);
+  // ZP2: Zuppler's 429 is not retried - one call, no wait, a ZupplerHttpError with status 429.
+  let k = 0;
+  const w429: number[] = [];
+  const { f: h } = fakeFetch(() => (k++, json({}, 429)));
+  await assert.rejects(
+    searchOrders({ restaurantIds: [1], from: new Date(T0 - H), to: new Date(T0) }, { fetch: h, auth: auth(store, h), sleep: async (ms) => void w429.push(ms) }),
+    (e: any) => e instanceof ZupplerHttpError && e.status === 429
+  );
+  assert.equal(k, 1);
+  assert.deepEqual(w429, []);
 });
 
 t("classifier + backoff + timeout", async () => {

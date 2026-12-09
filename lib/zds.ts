@@ -222,6 +222,28 @@ export interface ZdsDeps {
   now?: () => Date;
 }
 
+/** Top-level key names of a JSON/form body (never values), capped. */
+export function bodyKeyNames(body: ParsedBody): string[] {
+  if ((body.format !== "json" && body.format !== "form") || body.value == null || typeof body.value !== "object" || Array.isArray(body.value)) return [];
+  return Object.keys(body.value as Record<string, unknown>).slice(0, 50).sort();
+}
+
+/** ZP: the log line for one captured request - names and outcome only. */
+export function zdsLogLine(row: ZdsRequestRow, body: ParsedBody) {
+  return {
+    method: row.method,
+    path: row.path,
+    header_names: row.header_names,
+    query_keys: row.query_keys,
+    content_type: row.content_type,
+    body_format: row.body_format,
+    body_keys: bodyKeyNames(body),
+    size_bytes: row.size_bytes,
+    key_location: row.key_location,
+    status: row.response_status,
+  };
+}
+
 /** The path Zuppler appended after /api/zds, always starting with "/". */
 export function zdsPath(segments: string[] | undefined): string {
   return "/" + (segments ?? []).map((s) => String(s)).join("/");
@@ -280,6 +302,10 @@ export async function captureZdsRequest(req: Request, segments: string[] | undef
     reply_mode: mode,
     response_status: reply.status,
   };
+
+  // ZP: one line per request - names and outcome only, never a value - so the
+  // DataDreamers format and why auth failed can be read from Vercel logs.
+  console.log("zds request", JSON.stringify(zdsLogLine(row, body)));
 
   try {
     await deps.store.insert(row);

@@ -82,9 +82,19 @@ t("push silent: warning keyed per restaurant (ZA8's name replaces zuppler_channe
 
 t("/api/health block: mode, configured, last success, lag and token expiry as numbers, ZQ1 quiet flag", () => {
   const b = zupplerApiHealthBlock(healthy({ lastSuccessAt: ago(1), tokenExpiresAt: new Date(NOW.getTime() + 3600_000).toISOString() }), NOW)!;
-  assert.deepEqual(b, { mode: "live", configured: true, last_success_at: ago(1), lag_seconds: 60, token_expires_in_s: 3600, quiet: false });
+  assert.deepEqual(b, { mode: "live", configured: true, last_success_at: ago(1), lag_seconds: 60, token_expires_in_s: 3600, quiet: false, last_failure_at: null, last_failure_error: null });
   assert.equal(zupplerApiHealthBlock(null, NOW), null);
-  assert.deepEqual(Object.keys(b).sort(), ["configured", "lag_seconds", "last_success_at", "mode", "quiet", "token_expires_in_s"]);
+  assert.deepEqual(Object.keys(b).sort(), ["configured", "lag_seconds", "last_failure_at", "last_failure_error", "last_success_at", "mode", "quiet", "token_expires_in_s"]);
+});
+
+t("ZP: /api/health block carries the latest failed sweep's redacted reason, capped at 200 chars", () => {
+  const b = zupplerApiHealthBlock(healthy({ lastSuccessAt: ago(4), lastFailure: { at: ago(1), error: "http 429: rate limited" } }), NOW)!;
+  assert.equal(b.last_failure_at, ago(1));
+  assert.equal(b.last_failure_error, "http 429: rate limited");
+  const long = zupplerApiHealthBlock(healthy({ lastFailure: { at: ago(1), error: "x".repeat(500) } }), NOW)!;
+  assert.equal(long.last_failure_error!.length, 200);
+  const c = src("docs/crm-bridge-contract.md");
+  assert.ok(c.includes("last_failure_error"), "contract documents last_failure_error");
 });
 
 t("evaluateHealth carries the ZA4 issues (so monitor_alerts and the CRM issues feed get them)", () => {

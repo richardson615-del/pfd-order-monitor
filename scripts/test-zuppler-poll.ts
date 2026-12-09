@@ -278,6 +278,25 @@ t("fail closed: a search error records a failed run, ingests nothing, keeps the 
   }
 });
 
+t("ZP: a failed sweep logs one line with the redacted reason only; the poll route logs one line per run", async () => {
+  const { store } = memStore({ mode: "live", highWater: T0 - 2 * M, lastReconcile: T0 - M });
+  const { source } = fakeSource(() => new ZupplerAuthError("401 after refresh"));
+  const ing = fakeIngest();
+  const lines: string[] = [];
+  const orig = console.error;
+  console.error = (...a: unknown[]) => void lines.push(a.map(String).join(" "));
+  try {
+    await runPoll({ store, source, ingest: ing.ingest, now: () => T0 }, once);
+  } finally {
+    console.error = orig;
+  }
+  const failed = lines.filter((l) => l.startsWith("zuppler poll: sweep failed"));
+  assert.equal(failed.length, 1, lines.join("\n"));
+  assert.ok(failed[0].includes('"kind":"live"') && failed[0].includes('"error":"auth:'), failed[0]);
+  const route = readFileSync(new URL("../app/api/zuppler/poll/route.ts", import.meta.url), "utf8");
+  assert.ok(route.includes("console.log(`zuppler poll run: ${detail}`);"));
+});
+
 t("one order's ingest error is counted, not fatal; the run still succeeds and advances", async () => {
   const { s, store } = memStore({ mode: "live" });
   const { source } = fakeSource(() => [hit(1), hit(2)]);

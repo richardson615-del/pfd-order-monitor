@@ -334,7 +334,8 @@ t("wiring: poll route passes the decision; contract bumped and documents quiet",
   const c = src("docs/crm-bridge-contract.md");
   // ZX1 (2026-12-09.1) bumped the version; ZQ1 stays recorded in the history.
   assert.ok(/^# CRM bridge contract\n\nContract version: \*\*2026-12-\d\d\.\d\*\* \(/.test(c) && c.includes("2026-12-08.1 was ZQ1"));
-  assert.ok(c.includes("token_expires_in_s, quiet }"));
+  // ZP (2026-12-09.3) appended last_failure_at / last_failure_error after quiet.
+  assert.ok(c.includes("token_expires_in_s, quiet, last_failure_at, last_failure_error }"));
   assert.ok(!src("vercel.json").includes("zuppler_quiet"), "crons unchanged");
 });
 

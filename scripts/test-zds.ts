@@ -54,6 +54,36 @@ function fakeStore(mode: CaptureReply = "ok", opts: { failInsert?: boolean; fail
 const json = (method: string, path: string, body: unknown, headers: Record<string, string> = {}) =>
   new Request(`${BASE}${path}`, { method, headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body) });
 
+// ------------------------------------------------------------------ ZP log line
+
+t("ZP: each request logs one line of names and outcome - never the key, a header value or a body value", async () => {
+  const { store } = fakeStore();
+  const lines: string[] = [];
+  const orig = console.log;
+  console.log = (...a: unknown[]) => void lines.push(a.map(String).join(" "));
+  try {
+    await captureZdsRequest(
+      json("POST", "/orders?store=99", { order_id: "A123", customer: { name: "Pat", phone: "615-555-0100" }, location_key: KEY }, { "x-api-key": "not-our-key-value" }),
+      ["orders"],
+      { store, locationKey: KEY },
+    );
+  } finally {
+    console.log = orig;
+  }
+  const line = lines.find((l) => l.startsWith("zds request "));
+  assert.ok(line, lines.join("\n"));
+  const o = JSON.parse(line!.slice("zds request ".length));
+  assert.equal(o.path, "/orders");
+  assert.deepEqual(o.body_keys, ["customer", "location_key", "order_id"]);
+  assert.deepEqual(o.query_keys, ["store"]);
+  assert.ok(o.header_names.includes("x-api-key"));
+  assert.equal(o.key_location, "body");
+  assert.equal(o.status, 200);
+  for (const secret of [KEY, "not-our-key-value", "A123", "Pat", "615-555-0100", "99"]) {
+    assert.ok(!line!.includes(secret), `log line leaks ${secret}`);
+  }
+});
+
 // ------------------------------------------------------------------ catch-all
 
 t("route: optional catch-all exports every method and never imports ingest", () => {

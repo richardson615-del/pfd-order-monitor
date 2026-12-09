@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { supabaseAdmin } from "@/lib/supabase-server";
 import { checkSchema } from "@/lib/schema-check";
 import { collectZupplerApiHealth, zupplerApiHealthBlock } from "@/lib/zuppler-health";
+import { collectZdsHealth } from "@/lib/zds-store";
 
 export const dynamic = "force-dynamic";
 
@@ -68,6 +69,9 @@ export async function GET() {
   // raises its own issues). Mode, booleans, numbers and one timestamp only.
   if (database) {
     body.zuppler_api = zupplerApiHealthBlock(await collectZupplerApiHealth(), new Date());
+    // ZX6a: the ZDS capture endpoint (/api/zds). Informational, numbers and
+    // one timestamp; null until migration 080 is in.
+    body.zds = await collectZdsHealth();
   }
 
   if (failing.length > 0) {

@@ -80,4 +80,5 @@ export const EXPECTED_MIGRATIONS: readonly string[] = [
   "077_doordash_source.sql",
   "078_order_accepted_via.sql",
   "079_zuppler_status_writes.sql",
+  "080_zds_inbound_requests.sql",
 ];

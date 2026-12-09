@@ -15,6 +15,8 @@
 
 import { cronIssues, staleCronJobs, type CronRunRow } from "@/lib/cron-liveness";
 import { collectZupplerApiHealth, zupplerApiIssues, type ZupplerApiHealth } from "./zuppler-health";
+import { zupplerStatusIssues, type ZupplerStatusHealth } from "./zuppler-api/status";
+import { collectZupplerStatusHealth } from "./zuppler-api/status-store";
 import { collectRestaurantVolumes, volumeIssues, type RestaurantVolume } from "@/lib/volume-baseline";
 import { dueLabel, isScheduled } from "@/lib/order-display";
 import { STILL_ACTIONABLE_MS } from "@/lib/kiosk";
@@ -219,6 +221,8 @@ export interface HealthSnapshot {
   restaurantVolumes: RestaurantVolume[];
   /** ZA4: the Zuppler API poller's own state. Optional: absent / null raises nothing. */
   zupplerApi?: ZupplerApiHealth | null;
+  /** ZX1: order status back to Zuppler. Optional: absent / null / mode off raises nothing. */
+  zupplerStatus?: ZupplerStatusHealth | null;
 }
 
 export interface HealthThresholds {
@@ -327,6 +331,8 @@ export function evaluateHealth(
 
   // --- ZA4: the Zuppler API path watching itself ---
   issues.push(...zupplerApiIssues(snap.zupplerApi, now));
+  // --- ZX1: order status back to Zuppler ---
+  issues.push(...zupplerStatusIssues(snap.zupplerStatus, now));
 
   // --- printers that stopped checking in ---
   for (const d of snap.devices) {
@@ -1176,9 +1182,12 @@ async function collectSnapshotInner(): Promise<HealthSnapshot> {
 
   // ZA4. Never throws; null when the ZA tables can't be read.
   const zupplerApi = await collectZupplerApiHealth(admin);
+  // ZX1. Never throws; null when 079 can't be read.
+  const zupplerStatus = await collectZupplerStatusHealth(admin);
 
   return {
     zupplerApi,
+    zupplerStatus,
     unsentEmailJobs,
     undeliveredAppAlerts,
     unreconciledOrders,

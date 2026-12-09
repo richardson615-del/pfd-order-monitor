@@ -1,6 +1,6 @@
 # CRM bridge contract
 
-Contract version: **2026-12-08.1** (ZQ1: `/api/health` `zuppler_api.quiet`, and `zuppler_poll_stale` allows 15 min during Zuppler quiet hours; 2026-12-05.1 was EF1c: `app_alert_failed` counts live orders only - not completed, not cancelled, inside the tablet's 6 h `STILL_ACTIONABLE_MS`; 2026-12-04.1 was EA1: PFD Partner phones count as an alert device - roster `destinations` may include `"partner_app"`, `restaurant_no_app_device` / `tablet_not_watching` read `app_push_tokens`, `app_alert_failed` title names the oldest order, orders carry `accepted_via` (migration 078); 2026-12-02.2 was ZS4: "Zuppler write-back" - `POST /api/crm/orders/:id/zuppler-edit`, off by default; 2026-12-02.1 was ZS1: "Order changes" - `GET /api/crm/order-changes`, `revision` + `last_change` on order rows, Zuppler item/time changes reach the kitchen; 2026-12-01.4 was ZA9: auto-promote issues + scoreboard `auto_lines`; 2026-12-01.3 was ZA8: Zuppler push queue + `GET /api/crm/zuppler-scoreboard` + `zuppler_push_queue_stuck`; 2026-12-01.2 was ZA4: Zuppler API issue keys + `/api/health` `zuppler_api`; 2026-12-01.1 was ZA2 `arrival.via = "api"`, Zuppler API poller; 2026-11-28.3 was AR2 email arrival times, 2026-11-28.2 AR1 order arrival, 2026-11-28.1 ED3 `update_customer`). Versions are the
+Contract version: **2026-12-09.1** (ZX1: "Zuppler status" - `POST /api/crm/orders/:id/zuppler-status` {confirm|prepare|pickup|delivery}, off by default (records `would_send`), issue keys `zuppler_status_failing:<uuid>` / `zuppler_status_down`, migration 079; 2026-12-08.1 was ZQ1: `/api/health` `zuppler_api.quiet`, and `zuppler_poll_stale` allows 15 min during Zuppler quiet hours; 2026-12-05.1 was EF1c: `app_alert_failed` counts live orders only - not completed, not cancelled, inside the tablet's 6 h `STILL_ACTIONABLE_MS`; 2026-12-04.1 was EA1: PFD Partner phones count as an alert device - roster `destinations` may include `"partner_app"`, `restaurant_no_app_device` / `tablet_not_watching` read `app_push_tokens`, `app_alert_failed` title names the oldest order, orders carry `accepted_via` (migration 078); 2026-12-02.2 was ZS4: "Zuppler write-back" - `POST /api/crm/orders/:id/zuppler-edit`, off by default; 2026-12-02.1 was ZS1: "Order changes" - `GET /api/crm/order-changes`, `revision` + `last_change` on order rows, Zuppler item/time changes reach the kitchen; 2026-12-01.4 was ZA9: auto-promote issues + scoreboard `auto_lines`; 2026-12-01.3 was ZA8: Zuppler push queue + `GET /api/crm/zuppler-scoreboard` + `zuppler_push_queue_stuck`; 2026-12-01.2 was ZA4: Zuppler API issue keys + `/api/health` `zuppler_api`; 2026-12-01.1 was ZA2 `arrival.via = "api"`, Zuppler API poller; 2026-11-28.3 was AR2 email arrival times, 2026-11-28.2 AR1 order arrival, 2026-11-28.1 ED3 `update_customer`). Versions are the
 date of the change plus a counter for that day. Before ED3 this file carried
 no version; every change is additive unless its section says otherwise, and
 a bridge older than a change answers its new action with 400
@@ -394,6 +394,12 @@ one.
   more Zuppler orders in 28 days. (The brief's `zuppler_channel_silent`,
   renamed by ZA8.)
 
+- ZX1 (2026-12-09, only while `zuppler_status_mode` isn't off):
+  `zuppler_status_failing:<uuid>` (warning, on the order's restaurant) - 3
+  failed tries to send an order status to Zuppler for one order;
+  `zuppler_status_down` (critical, fleet-wide) - every status write failed
+  for 15 minutes. See "Zuppler status".
+
 - `zuppler_push_queue_stuck` (critical, ZA8): a Zuppler webhook delivery the
   receiver queued (async push mode) has waited more than 3 minutes for the
   push worker.
@@ -776,6 +782,7 @@ key name, `POST` its sha256 here; a "secret set" badge from `GET`; "Clear".
 | POST | `/api/crm/orders/:id/actions` | `{ action: "reprint" \| "resend_app" \| "resend" \| "cancel" \| "picked_up" \| "reopen" \| "set_ready" \| "update" \| "update_customer", actor, tz?, minutes?, order?, reason?, changed_fields?, customer_name?, customer_phone?, delivery_address?, delivery_notes? }` | `{ ok, action, … }`; update_customer answers `{ ok, action, changed, notified, reprinted, channels }` (see "Customer details changed"); cancel answers `{ ok, action, was_printed, jobs_pulled, pushed }`; picked_up answers `{ ok, action, already, completed_at? }`; reopen answers `{ ok, action, reopened, status, pushed }`; update answers `{ ok, action, changed, summary, reprinted, channels }`; 409 `order_settled` / `app_not_expected` / `not_today` / `order_cancelled` / `no_destination` / `not_phone_order` / `order_completed` / `order_not_completed` / `too_old` / `order_mismatch`; 400 `invalid_action` / `reason_required` / the phone-order codes |
 | GET | `/api/crm/accounting/orders` | `?from&to[&restaurant_id=<either id>][&limit][&offset]` | money rows for statements — see below |
 | POST | `/api/crm/orders/:id/zuppler-edit` | `{ edit_id, actor?, kind: "tip", tip }` or `{ edit_id, actor?, kind: "adjust", amount, type: "recharge" \| "refund", reason }` | `200 { ok, replay, write }`; 409 `writeback_off` (the default) — ZS4, "Zuppler write-back" below |
+| POST | `/api/crm/orders/:id/zuppler-status` | `{ action: "confirm" \| "prepare" \| "pickup" \| "delivery", actor?, duration_min? }` | `200 { ok, sent, mode, action, state }`; `sent: false, mode: "off"` (the default) — ZX1, "Zuppler status" below |
 | GET | `/api/crm/order-changes` | `?since=<cursor>[&limit=200]` | `{ generated_at, since, next_since, has_more, changes[] }` — every change to an order after it arrived, oldest first (ZS1, "Order changes" below) |
 
 **Who this is for:** PFD staff in a browser. So `source` is shown (`zuppler`
@@ -1651,6 +1658,60 @@ test order), treat the effect of `tip` (new tip vs increment) as unverified.
   over Zuppler's total, tip $0, unsupported kind); 404 `order_not_found`;
   409 `not_pilot_restaurant` / `not_a_zuppler_order` / `order_cancelled`;
   502 `zuppler_read_failed` (nothing sent) / `zuppler_refused` / `in_doubt`.
+
+### Zuppler status (ZX1, 2026-12-09, migration 079) — OFF by default
+
+Brief `docs/briefs/2026-12-08-zx-zuppler-to-crm-cutover.md` §ZX1. When the CRM
+dispatches a Zuppler order itself (ZX2, a restaurant switched to `crm`), it
+tells Zuppler the order moved, so Zuppler's order screen and customer emails
+follow the CRM's board instead of Shipday.
+
+```
+POST /api/crm/orders/:id/zuppler-status     (Bearer CRM_WRITE_KEY)
+{ "action": "confirm", "actor": "dispatch@pfdworks.com" }          // actor optional, stored only
+{ "action": "confirm", "duration_min": 15 }                         // confirm only: minutes added to the due time
+{ "action": "prepare" } | { "action": "pickup" } | { "action": "delivery" }
+```
+
+`:id` is the bridge order id. Suggested mapping (ZX2): kitchen accepts →
+`confirm`, ready → `prepare`, driver picked up → `pickup`, delivered →
+`delivery`. `picup` is accepted as `pickup`. **`cancel` and `miss` are never
+sent** (400 `invalid_status`). The bridge PUTs the URL of the order's own v4
+link for that action, as customer-service.zuppler.com does
+(`PUT orders-api /v4/orders/{uuid}/<action>.json`, body `{ "sender": "PFD CRM" }`,
+report `docs/reports/2026-12-zuppler-status-actions.md`).
+
+- **Off by default.** `bridge_settings.zuppler_status_mode` = `off` | `pilot`
+  (only restaurants in `zuppler_status_pilot_restaurants`: bridge or CRM ids,
+  comma separated; 079 fills it with the bridge restaurant(s) named Willie
+  Mae's) | `live`. While off (or pilot, another restaurant) the bridge calls
+  nothing, records the write as `would_send` and answers
+  `200 { ok: true, sent: false, mode: "off", state: "would_send", reason: "mode_off", would_send: { method: "PUT", action, body } }`
+  (`reason: "not_pilot_restaurant"` in pilot). So the CRM can be built and
+  tested end to end with no Zuppler call.
+- **Idempotent per (order, action).** Once `sent`, the same action again
+  answers `200 { sent: true, replay: true }` and never calls Zuppler, whatever
+  the mode is now. A `failed` action is tried again on the next request.
+  While a call is in flight, a second request answers `sent: false,
+  reason: "in_progress"`.
+- **A failure never blocks.** Zuppler refusing or unreachable is still
+  `200 { ok: true, sent: false, state: "failed", attempts, http_status, error, error_kind }`
+  with `error_kind` = `network` | `server` | `rate_limited` | `auth` | `refused`
+  (Zuppler said no, e.g. the order can't make that move) | `not_offered`
+  (Zuppler shows no such action on the order now; nothing sent) | `shape`.
+  Show it as a timeline note; never stop the click. Each request makes at
+  most 3 tries (10 s each; 429 / 5xx / network retried).
+- **Sent** = Zuppler answered 2xx and its body's `success` isn't `false`.
+- Errors: 400 `invalid_status` (with `detail`); 404 `order_not_found`;
+  409 `not_a_zuppler_order` / `order_cancelled`; 500 `bridge_error` (the
+  bridge couldn't record it; nothing sent).
+- Issues on `GET /api/crm/issues` (only while the mode isn't off):
+  `zuppler_status_failing:<uuid>` (warning, on the order's restaurant) after
+  3 failed tries on one order; `zuppler_status_down` (critical, fleet-wide)
+  when every write has failed for 15 minutes with network / server / rate
+  limit / sign-in errors and none got through.
+- **The first live write is Nick's go** on a Willie Mae's test order
+  (`zuppler_status_mode = 'pilot'`).
 
 ### Order changes (ZS1, 2026-12-02, migration 075)
 

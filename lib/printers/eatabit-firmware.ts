@@ -93,7 +93,7 @@ export function eatabitVersion(userAgent: string | null): string | null {
  * jobs (they stay queued) and syncs for these versions keeps it up long
  * enough to install the fixed build, then it prints normally.
  */
-export const HELD_FIRMWARE = ["2.11.0"];
+export const HELD_FIRMWARE: string[] = [];  // 2.11.0 hold lifted the same day: the loop is not the job re-send
 export function isHeldFirmware(userAgent: string | null | undefined): boolean {
   const m = (userAgent ?? "").match(/pfd-eatabit\/(\d+\.\d+\.\d+)/i);
   return !!m && HELD_FIRMWARE.includes(m[1]);

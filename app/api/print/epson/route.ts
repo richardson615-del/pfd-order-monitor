@@ -1,3 +1,4 @@
+import { isHeldFirmware } from "@/lib/printers/eatabit-firmware";
 import { NextRequest, NextResponse } from "next/server";
 import { pollPlan, shouldStampDevice } from "@/lib/print-poll";
 import { supabaseAdmin } from "@/lib/supabase-server";
@@ -98,6 +99,8 @@ function sliceBody(lines: any[]): any[] {
 async function handleGetRequest(deviceKey: string, textOnly = false, userAgent: string | null = null) {
   const device = await findDevice(deviceKey, userAgent);
   if (!device) return empty();
+  // A box on held firmware gets nothing until it updates (jobs stay queued).
+  if (isHeldFirmware(userAgent)) return empty();
 
   const admin = supabaseAdmin();
   const nowMs = Date.now();

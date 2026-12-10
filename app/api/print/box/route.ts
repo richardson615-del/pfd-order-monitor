@@ -1,3 +1,4 @@
+import { isHeldFirmware } from "@/lib/printers/eatabit-firmware";
 import { NextRequest, NextResponse } from "next/server";
 import { MAX_SHOT_BYTES, boxReply, parseBoxRequest } from "@/lib/orderbox";
 import {
@@ -57,7 +58,9 @@ export async function POST(req: NextRequest) {
 
   try {
     switch (r.action) {
-      case "Sync": return text(await boxSync(device));
+      case "Sync":
+        if (isHeldFirmware(req.headers.get("user-agent"))) return text({ status: 503, body: boxReply([["ok", 0], ["error", "update first"]]) });
+        return text(await boxSync(device));
       case "Ack": return text(await boxAck(device, r.orderId, r.minutes));
       case "Ready": return text(await boxReady(device, r.orderId));
       case "Late": return text(await boxLate(device, r.orderId, r.add));

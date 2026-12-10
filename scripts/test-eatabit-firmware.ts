@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { existsSync, statSync, readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import path from "node:path";
-import { RELEASE_PLAN, RELEASE_PLANS, eatabitVersion, firmwarePath, firmwareReply, pickFirmware, productOf, versionRank, type FirmwarePlan } from "@/lib/printers/eatabit-firmware";
+import { isHeldFirmware, RELEASE_PLAN, RELEASE_PLANS, eatabitVersion, firmwarePath, firmwareReply, pickFirmware, productOf, versionRank, type FirmwarePlan } from "@/lib/printers/eatabit-firmware";
 import { eatabitPrinterName } from "@/lib/printers/text-only";
 
 let passed = 0;
@@ -103,6 +103,15 @@ test("every release in every plan has its file, size and md5 right", () => {
 test("test devices are device ids, never device keys", () => {
   for (const d of RELEASE_PLAN.test?.devices ?? []) assert.match(d, /^pfd-eatabit-[0-9a-f]{12}$/);
   for (const d of RELEASE_PLANS.orderbox.test?.devices ?? []) assert.match(d, /^pfd-orderbox-[0-9a-f]{12}$/);
+});
+
+test("2.11.0 is held from jobs and syncs; other versions are not", () => {
+  assert.equal(isHeldFirmware("pfd-eatabit/2.11.0"), true);
+  assert.equal(isHeldFirmware("pfd-eatabit/2.11.2"), false);
+  assert.equal(isHeldFirmware("pfd-eatabit/2.10.0"), false);
+  assert.equal(isHeldFirmware(null), false);
+  assert.equal(isHeldFirmware("EPSON TM-m30III"), false);
+  assert.ok(versionRank(RELEASE_PLAN.stable!.version) > versionRank("2.11.0"), "held boxes must be offered something newer");
 });
 
 console.log(`${passed} passed`);

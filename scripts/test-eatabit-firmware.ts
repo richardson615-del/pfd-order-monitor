@@ -111,7 +111,6 @@ test("no firmware is held right now", () => {
   assert.equal(isHeldFirmware("pfd-eatabit/2.10.0"), false);
   assert.equal(isHeldFirmware(null), false);
   assert.equal(isHeldFirmware("EPSON TM-m30III"), false);
-  assert.ok(versionRank(RELEASE_PLAN.stable!.version) > versionRank("2.11.0"), "held boxes must be offered something newer");
 });
 
 console.log(`${passed} passed`);

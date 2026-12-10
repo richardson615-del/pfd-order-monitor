@@ -1,9 +1,9 @@
 {
   "stable": {
-    "version": "2.11.0",
-    "file": "pfd-eatabit-2.11.0-update.bin",
-    "size": 1399056,
-    "md5": "4801e38165a0a96137af5324b40fa6e8"
+    "version": "2.11.1",
+    "file": "pfd-eatabit-2.11.1-update.bin",
+    "size": 1399392,
+    "md5": "36dd0ecad067d3811f7951a4ccb5e6ba"
   },
   "test": null
 }

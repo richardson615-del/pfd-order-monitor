@@ -84,3 +84,17 @@ export function firmwareReply(release: FirmwareRelease | null, origin: string, p
 export function eatabitVersion(userAgent: string | null): string | null {
   return (userAgent ?? "").match(/^pfd-eatabit[\/ ]([0-9][0-9A-Za-z.\-]{0,20})/)?.[1] ?? null;
 }
+
+/**
+ * Firmware that must not be handed print jobs or box syncs (2026-12-10).
+ * 2.11.0 crashed on paired boxes as soon as a new order made it beep; the
+ * unacked job was re-sent after each restart, so the box looped every few
+ * seconds and never stayed up the 90 s it needs to take an update. Holding
+ * jobs (they stay queued) and syncs for these versions keeps it up long
+ * enough to install the fixed build, then it prints normally.
+ */
+export const HELD_FIRMWARE = ["2.11.0"];
+export function isHeldFirmware(userAgent: string | null | undefined): boolean {
+  const m = (userAgent ?? "").match(/pfd-eatabit\/(\d+\.\d+\.\d+)/i);
+  return !!m && HELD_FIRMWARE.includes(m[1]);
+}

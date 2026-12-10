@@ -1,17 +1,9 @@
 {
   "stable": {
-    "version": "2.9.0",
-    "file": "pfd-eatabit-2.9.0-update.bin",
-    "size": 1365248,
-    "md5": "fe987d030fad91baf23f74bc177114a8"
+    "version": "2.11.0",
+    "file": "pfd-eatabit-2.11.0-update.bin",
+    "size": 1399056,
+    "md5": "4801e38165a0a96137af5324b40fa6e8"
   },
-  "test": {
-    "version": "2.10.0",
-    "file": "pfd-eatabit-2.10.0-update.bin",
-    "size": 1392256,
-    "md5": "d9a695c4c78fb011b139788dd67f1f1f",
-    "devices": [
-      "pfd-eatabit-c05d89888f30"
-    ]
-  }
+  "test": null
 }

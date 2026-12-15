@@ -492,6 +492,10 @@ PATCH  /api/crm/restaurants/:id/logins    { username, actor? }
 ```
 
 Who can sign in to a restaurant's tablet, and the two writes that change it.
+
+A `password` the CRM sends (POST, PATCH, and `logins/print` with a new one) must be **at least 12 characters**
+(`MIN_TABLET_PASSWORD_LENGTH`, SH3b); shorter is `400 password must be at least 12 characters`. Leave it out and the
+bridge makes one up (14 characters). Before SH3b the floor was 8.
 Without these, onboarding a restaurant was four things in the CRM and a jump
 to a different system for the fifth.
 

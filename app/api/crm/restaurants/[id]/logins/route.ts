@@ -4,7 +4,7 @@ import { supabaseAdmin } from "@/lib/supabase-server";
 import { findRestaurantByRef } from "@/lib/restaurant-ref";
 import { authorizeCrmWrite } from "@/lib/crm-auth";
 import {
-  MIN_PASSWORD_LENGTH,
+  MIN_TABLET_PASSWORD_LENGTH,
   emailToUsername,
   generatePassword,
   isValidUsername,
@@ -245,9 +245,10 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
       ? body.password
       : generatePassword((n) => Uint8Array.from(randomBytes(n)));
 
-  if (password.length < MIN_PASSWORD_LENGTH) {
+  // SH3b: a password the CRM types in is at least 12 characters (ours are 14).
+  if (password.length < MIN_TABLET_PASSWORD_LENGTH) {
     return NextResponse.json(
-      { error: `password must be at least ${MIN_PASSWORD_LENGTH} characters` },
+      { error: `password must be at least ${MIN_TABLET_PASSWORD_LENGTH} characters` },
       { status: 400 }
     );
   }
@@ -322,9 +323,10 @@ export async function PATCH(req: NextRequest, { params }: { params: { id: string
       ? body.password
       : generatePassword((n) => Uint8Array.from(randomBytes(n)));
 
-  if (password.length < MIN_PASSWORD_LENGTH) {
+  // SH3b: a password the CRM types in is at least 12 characters (ours are 14).
+  if (password.length < MIN_TABLET_PASSWORD_LENGTH) {
     return NextResponse.json(
-      { error: `password must be at least ${MIN_PASSWORD_LENGTH} characters` },
+      { error: `password must be at least ${MIN_TABLET_PASSWORD_LENGTH} characters` },
       { status: 400 }
     );
   }

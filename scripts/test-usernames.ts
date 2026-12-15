@@ -7,8 +7,10 @@
  * change to how it is built orphans every restaurant login at once.
  */
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import {
   MIN_PASSWORD_LENGTH,
+  MIN_TABLET_PASSWORD_LENGTH,
   USERNAME_DOMAIN,
   emailToUsername,
   generatePassword,
@@ -93,6 +95,17 @@ test("it is long enough for Supabase and short enough to thumb in", () => {
   assert.ok(p.length >= MIN_PASSWORD_LENGTH);
   assert.equal(p.split("-").length, 3, "three groups, so it can still be read down a phone");
   assert.equal(p.replace(/-/g, "").length, 12);
+});
+
+test("SH3b: a tablet password the CRM types in is at least 12; ours always passes", () => {
+  assert.equal(MIN_TABLET_PASSWORD_LENGTH, 12);
+  assert.ok(generatePassword(fakeRandom).length >= MIN_TABLET_PASSWORD_LENGTH);
+  // Every /api/crm route that takes a password checks the tablet floor, not Supabase's 8.
+  for (const file of ["app/api/crm/restaurants/[id]/logins/route.ts", "app/api/crm/restaurants/[id]/logins/print/route.ts"]) {
+    const src = readFileSync(new URL(`../${file.replace("[id]", "%5Bid%5D")}`, import.meta.url), "utf8");
+    assert.ok(src.includes("< MIN_TABLET_PASSWORD_LENGTH"), `${file} checks MIN_TABLET_PASSWORD_LENGTH`);
+    assert.ok(!src.includes("MIN_PASSWORD_LENGTH,") && !/<\s*MIN_PASSWORD_LENGTH\b/.test(src), `${file} no longer uses the 8-character floor`);
+  }
 });
 
 test("no character anyone would misread", () => {

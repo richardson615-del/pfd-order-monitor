@@ -6,7 +6,7 @@ import { authorizeCrmWrite } from "@/lib/crm-auth";
 import { publicBase } from "@/lib/footer-engine";
 import { buildLoginTicket } from "@/lib/print-document";
 import {
-  MIN_PASSWORD_LENGTH,
+  MIN_TABLET_PASSWORD_LENGTH,
   generatePassword,
   normaliseUsername,
   usernameToEmail,
@@ -226,8 +226,9 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
 
   if (mode === "reset") {
     const fresh = generatePassword((n) => Uint8Array.from(randomBytes(n)));
-    if (fresh.length < MIN_PASSWORD_LENGTH) {
-      return fail("bad_request", `password must be at least ${MIN_PASSWORD_LENGTH} characters`, 400);
+    // SH3b: a password the CRM types in is at least 12 characters (ours are 14).
+    if (fresh.length < MIN_TABLET_PASSWORD_LENGTH) {
+      return fail("bad_request", `password must be at least ${MIN_TABLET_PASSWORD_LENGTH} characters`, 400);
     }
     const { error } = await admin.auth.admin.updateUserById(link.auth_user_id, { password: fresh });
     if (error) return fail("bad_request", error.message, 400);

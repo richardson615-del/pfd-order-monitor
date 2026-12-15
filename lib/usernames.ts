@@ -106,3 +106,10 @@ export function generatePassword(randomBytes: (n: number) => Uint8Array): string
 
 /** Supabase's own floor. Stated here so the message can be ours. */
 export const MIN_PASSWORD_LENGTH = 8;
+
+/**
+ * SH3b (Z-08 follow-up, brief docs/briefs/2026-11-07-z-bridge-signin-hardening.md in prs-crm): a tablet password the
+ * CRM types in (create, reset or print-with-a-new-one through /api/crm/*) must be at least 12 characters, the length
+ * of the ones we make up (`generatePassword`, 12 + 2 dashes). The CRM form checks the same number.
+ */
+export const MIN_TABLET_PASSWORD_LENGTH = 12;

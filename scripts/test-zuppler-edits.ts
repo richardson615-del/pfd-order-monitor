@@ -2,14 +2,18 @@
  * ZA5 (docs/briefs/2026-12-01-zuppler-api-order-feed.md §ZA5): edits by API.
  * The reconcile re-reads known open orders (the search hit has no updated_at,
  * so a same-total edit is otherwise invisible), bounded and at most once per
- * interval; the "Order Updated" email stays a backup and never causes a
- * second re-read. Fakes only.
+ * interval. ZE1 (docs/briefs/2026-12-15-ze-zuppler-edits-missing-from-payouts.md):
+ * every "Order Updated" email gets one re-read, and orders past the hot window
+ * are still re-read until their pay week has closed. Fakes only.
  */
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import {
+  lateDue,
   rereadDue,
   runPoll,
+  LATE_MAX_PER_PASS,
+  LATE_PLACED_FROM_MS,
   REREAD_MAX_PER_RECONCILE,
   type ExistingOrder,
   type PollMode,
@@ -17,8 +21,9 @@ import {
   type PollStore,
   type SeenRow,
 } from "../lib/zuppler-poll";
-import { pollerActedSince } from "../lib/zuppler-poll-store";
-import type { ZupplerSearchHit } from "../lib/zuppler-api";
+import { recordUpdateEmail, updateEmailSettled, updatedOrderNumber, zupplerUuidByNumber } from "../lib/zuppler-update-email";
+import { fetchZupplerOrder, mapZupplerGraphqlOrder, LOAD_ORDER_QUERY, LOAD_ORDER_QUERY_BASE } from "../lib/zuppler-mapper";
+import { ZupplerHttpError, type ZupplerSearchHit } from "../lib/zuppler-api";
 import type { ZupplerIngestResult } from "../lib/zuppler-ingest";
 
 let passed = 0;
@@ -114,24 +119,165 @@ t("shadow never re-reads (nothing touches orders)", async () => {
   assert.equal(ing.calls.length, 0);
 });
 
-t("Order Updated email: skipped only when the live poller acted on the order at/after the email", () => {
-  const email = "2026-12-01T17:50:00.000Z";
-  const acted = (a: string, at: string) => ({ last_action: a, last_action_at: at });
-  assert.equal(pollerActedSince(acted("reread:updated", "2026-12-01T17:55:00Z"), "live", email), true);
-  assert.equal(pollerActedSince(acted("reread:duplicate", "2026-12-01T17:50:00Z"), "live", email), true);
-  assert.equal(pollerActedSince(acted("reread:updated", "2026-12-01T17:40:00Z"), "live", email), false, "re-read before the edit email");
-  assert.equal(pollerActedSince(acted("reread:error", "2026-12-01T17:55:00Z"), "live", email), false, "a failed re-read proves nothing");
-  assert.equal(pollerActedSince(acted("reread:updated", "2026-12-01T17:55:00Z"), "shadow", email), false);
-  assert.equal(pollerActedSince(null, "live", email), false);
-  assert.equal(pollerActedSince(acted("reread:updated", "2026-12-01T17:55:00Z"), "live", null), false);
+// --- ZE1: every "Order Updated" email gets one re-read -------------------------
+
+/** Just enough of the Supabase client: rows per table, filters applied, upserts kept. */
+function fakeDb(tables: Record<string, any[]>) {
+  const from = (name: string) => {
+    let rows = [...(tables[name] ?? [])];
+    const q: any = {
+      select: () => q,
+      eq: (k: string, v: unknown) => ((rows = rows.filter((r) => r[k] === v)), q),
+      gte: (k: string, v: string) => ((rows = rows.filter((r) => Date.parse(r[k]) >= Date.parse(v))), q),
+      limit: (n: number) => ((rows = rows.slice(0, n)), q),
+      maybeSingle: async () => ({ data: rows[0] ?? null, error: null }),
+      upsert: async (r: any) => ((tables[name] ??= []).push(r), { error: null }),
+      then: (ok: any, no: any) => Promise.resolve({ data: rows, error: null }).then(ok, no),
+    };
+    return q;
+  };
+  return { from };
+}
+const EMAIL_AT = "2026-12-14T19:53:00.000Z";
+const held = { id: "o1", source: "zuppler", external_id: U(1), order_number: "b295085a" };
+
+t("an Order Updated subject names its order; other emails don't", () => {
+  assert.equal(updatedOrderNumber("Attention: Order Updated for Pat Example (#B295085A)"), "b295085a");
+  assert.equal(updatedOrderNumber("b295085a:Delivery order received for Pat Example"), null);
+  assert.equal(updatedOrderNumber("Attention: Order Updated for Pat Example"), null);
 });
 
-t("gmail poll: the Order Updated skip sits before the ingest call and only for that subject", () => {
+t("no receipt link: the order we hold under that number is found; none or two is a no", async () => {
+  assert.equal(await zupplerUuidByNumber("b295085a", fakeDb({ orders: [held] })), U(1));
+  assert.equal(await zupplerUuidByNumber("b295085a", fakeDb({ orders: [] })), null);
+  assert.equal(await zupplerUuidByNumber("b295085a", fakeDb({ orders: [held, { ...held, id: "o2", external_id: U(2) }] })), null);
+});
+
+t("the email re-reads once: a poller load that stored nothing no longer skips it, a stored revision does", async () => {
+  const tables: Record<string, any[]> = { orders: [held], order_revisions: [], zuppler_update_emails: [] };
+  const db = fakeDb(tables);
+  assert.equal(await updateEmailSettled("m1", U(1), EMAIL_AT, db), false, "nothing stored: re-read");
+  await recordUpdateEmail("m1", U(1), EMAIL_AT, "error", db);
+  assert.equal(await updateEmailSettled("m1", U(1), EMAIL_AT, db), false, "a failed read is tried again");
+  await recordUpdateEmail("m1", U(1), EMAIL_AT, "duplicate", db, Date.parse(EMAIL_AT) + 2 * M);
+  assert.equal(await updateEmailSettled("m1", U(1), EMAIL_AT, db), false, "no change after 2 min: the charge may still be pending");
+  await recordUpdateEmail("m1", U(1), EMAIL_AT, "duplicate", db, Date.parse(EMAIL_AT) + 10 * M);
+  assert.equal(await updateEmailSettled("m1", U(1), EMAIL_AT, db), true, "one re-read, not one a minute");
+  assert.equal(await updateEmailSettled("m2", U(1), EMAIL_AT, db), false, "a second edit email is its own re-read");
+  tables.order_revisions!.push({ id: 1, order_id: "o1", source: "zuppler", detected_at: "2026-12-14T19:40:00Z" });
+  assert.equal(await updateEmailSettled("m2", U(1), EMAIL_AT, db), false, "a revision from before the email proves nothing");
+  tables.order_revisions!.push({ id: 2, order_id: "o1", source: "zuppler", detected_at: "2026-12-14T19:54:00Z" });
+  assert.equal(await updateEmailSettled("m2", U(1), EMAIL_AT, db), true);
+});
+
+t("a database that can't answer means re-read", async () => {
+  assert.equal(await updateEmailSettled("m1", U(1), EMAIL_AT, { from: () => { throw new Error("down"); } }), false);
+});
+
+t("gmail poll: the settled check sits before the ingest call, the record after it", () => {
   const route = src("app/api/gmail/poll/route.ts");
-  const skip = route.indexOf('/order updated/i.test(subject) && (await pollerAlreadyReread(zupplerUuid, internalDate))');
+  const skip = route.indexOf("if (updated && (await updateEmailSettled(");
   const ingest = route.indexOf("const z = await ingestZupplerOrderByUuid(");
-  assert.ok(skip > 0 && ingest > skip);
-  assert.ok(route.includes('note("zuppler_update_already_reread")'));
+  const record = route.indexOf("if (updated) await recordUpdateEmail(");
+  assert.ok(skip > 0 && ingest > skip && record > ingest);
+});
+
+t("LoadOrder: a refused adjustments field falls back to the old query; an outage does not", async () => {
+  const real = globalThis.fetch;
+  const sent: string[] = [];
+  const answer = (first: () => Response) => {
+    sent.length = 0;
+    globalThis.fetch = (async (_u: unknown, init: RequestInit) => {
+      sent.push(JSON.parse(String(init.body)).query);
+      return sent.length === 1 ? first() : new Response(JSON.stringify({ data: { order: { uuid: U(1) } } }));
+    }) as typeof fetch;
+  };
+  try {
+    const refused = JSON.stringify({ errors: [{ message: 'Cannot query field "adjustments" on type "Order".' }] });
+    for (const status of [200, 400]) {
+      answer(() => new Response(refused, { status }));
+      const got = await fetchZupplerOrder(U(1));
+      assert.equal(got.data.order.uuid, U(1));
+      assert.equal(mapZupplerGraphqlOrder(got).canonical.linesPartial, true, "its lines are not compared with the stored ones");
+      assert.deepEqual(sent, [LOAD_ORDER_QUERY, LOAD_ORDER_QUERY_BASE]);
+    }
+    answer(() => new Response("bad gateway", { status: 502 }));
+    await assert.rejects(fetchZupplerOrder(U(1)), /502/);
+    assert.equal(sent.length, 1);
+  } finally {
+    globalThis.fetch = real;
+  }
+  assert.match(LOAD_ORDER_QUERY, /adjustments \{ id state comments subtotal tax tip total [^}]*failReason \} carts/);
+  assert.doesNotMatch(LOAD_ORDER_QUERY, /userName|userEmail|userId/);
+  assert.doesNotMatch(LOAD_ORDER_QUERY_BASE, /adjustments/);
+});
+
+// --- ZE1: edits after the hot window -------------------------------------------
+
+const NOW = Date.parse("2026-12-20T18:00:00Z");
+const ago = (ms: number) => new Date(NOW - ms).toISOString();
+
+t("lateDue: every 2 h on the first day, daily after, not inside the hot window, not past 9 days", () => {
+  const o = (due: number, read: number | null) => ({ uuid: U(1), dueAt: ago(due), rereadAt: read == null ? null : ago(read) });
+  assert.equal(lateDue(o(30 * M, null), NOW), false, "still hot");
+  assert.equal(lateDue(o(2 * H, null), NOW), true);
+  assert.equal(lateDue(o(5 * H, H), NOW), false);
+  assert.equal(lateDue(o(5 * H, 2 * H), NOW), true);
+  assert.equal(lateDue(o(50 * H, 5 * H), NOW), false);
+  assert.equal(lateDue(o(50 * H, 24 * H), NOW), true);
+  assert.equal(lateDue(o(10 * 24 * H, null), NOW), false);
+  assert.equal(new Date(LATE_PLACED_FROM_MS).toISOString(), "2026-12-08T06:00:00.000Z", "weeks closed before ZE1 are Nick's decision");
+});
+
+t("an edit made the day after delivery is read: once per reconcile, longest-unread first, stamped, capped", async () => {
+  const run = async (mode: PollMode, n: number, quiet?: "slow_run") => {
+    const { store } = memStore(mode, []);
+    const stamped: string[] = [];
+    store.lateOrders = async () => Array.from({ length: n }, (_, i) => ({ uuid: U(i), dueAt: ago(30 * H), rereadAt: ago(25 * H + i * M) }));
+    store.markReread = async (u) => void stamped.push(...u);
+    const ing = ingestSpy("updated");
+    const sum = await runPoll({ store, source: source([]), ingest: ing.ingest, now: () => NOW, ...(quiet ? { quiet: async () => quiet } : {}) }, { maxSweeps: 1 });
+    return { ing, stamped, sum };
+  };
+  const one = await run("live", 2);
+  assert.deepEqual(one.ing.calls, [U(1), U(0)]);
+  assert.deepEqual(one.stamped, [U(1), U(0)]);
+  assert.deepEqual(one.sum.late, { due: 2, read: 2, capped: 0, results: { updated: 2 } });
+  const many = await run("live", LATE_MAX_PER_PASS + 10);
+  assert.equal(many.ing.calls.length, LATE_MAX_PER_PASS);
+  assert.equal(many.sum.late!.capped, 10);
+  assert.equal((await run("shadow", 2)).ing.calls.length, 0);
+  assert.equal((await run("live", 2, "slow_run")).ing.calls.length, 0, "quiet hours");
+});
+
+t("the late pass stops after 3 failed reads in a row, and doesn't run once Zuppler rate-limits", async () => {
+  const { store } = memStore("live", []);
+  store.lateOrders = async () => Array.from({ length: 20 }, (_, i) => ({ uuid: U(i), dueAt: ago(30 * H), rereadAt: null }));
+  const down = ingestSpy("error");
+  await runPoll({ store, source: source([]), ingest: down.ingest, now: () => NOW }, { maxSweeps: 1 });
+  assert.equal(down.calls.length, 3);
+
+  const again = memStore("live", []);
+  again.store.lateOrders = store.lateOrders;
+  let searches = 0;
+  const limited = { ...source([]), search: async () => { if (++searches > 2) throw new ZupplerHttpError("slow down", 429); return { hits: [], calls: 1 }; } };
+  const ing = ingestSpy("updated");
+  await runPoll({ store: again.store, source: limited as any, ingest: ing.ingest, now: () => NOW, sleep: async () => {} }, { maxSweeps: 2 });
+  assert.equal(searches, 3);
+  assert.equal(ing.calls.length, 0);
+});
+
+t("a total change whose load fails is tried again on the next sweep", async () => {
+  const { s, store } = memStore("live", [U(1)], T0);
+  const run = (status: ZupplerIngestResult["status"], total: number) => {
+    const ing = ingestSpy(status);
+    return runPoll({ store, source: source([hit(1, { total })], false), ingest: ing.ingest, now: () => T0 }, { maxSweeps: 1 }).then(() => ing.calls.length);
+  };
+  assert.equal(await run("duplicate", 3918), 0, "first sight");
+  assert.equal(await run("error", 5674), 1);
+  assert.equal(s.seen.get(U(1))!.last_total, 3918);
+  assert.equal(await run("updated", 5674), 1);
+  assert.equal(await run("updated", 5674), 0);
 });
 
 (async () => {

@@ -1,4 +1,5 @@
 import type { CanonicalOrderInput, LineItem, OrderDiscount } from "./canonical";
+import { scrubPii } from "./scrub-pii";
 
 /**
  * Zuppler integration - real flow per Zuppler's spec (Jerry Dani, Feb 2026):
@@ -43,7 +44,16 @@ export const ZUPPLER_GRAPHQL_ENDPOINT = "https://orders-api5.zuppler.com/graphql
  *   ModifierOption    -> { name, price, quantity, total, side, priority }
  * and confirmed by the live API accepting this exact selection set.
  */
-export const LOAD_ORDER_QUERY = `query LoadOrder($order_uuid: ID!) { order(id: $order_uuid) { uuid pickupTime paymentInfo { authorization dateTime } fireTime dueTime deliveryTime createdAt confirmationTime totals { delivery discount hidden includedTax service subtotal tax tip total } shortUuid state workflowId carts { channelId integrationId restaurantId comments instructions settings { service { id address { street city state zip full crossStreet deliveryInstructions } } tender { id } } customer { uuid name email phone } discounts { id title promocode } items { id category comments name menu menuId quantity itemTotal servingQty modifiers { name priority options { name price quantity total } } } } } }`;
+const loadOrderQuery = (adjustments: string) => `query LoadOrder($order_uuid: ID!) { order(id: $order_uuid) { uuid pickupTime paymentInfo { authorization dateTime } fireTime dueTime deliveryTime createdAt confirmationTime totals { delivery discount hidden includedTax service subtotal tax tip total } shortUuid state workflowId${adjustments} carts { channelId integrationId restaurantId comments instructions settings { service { id address { street city state zip full crossStreet deliveryInstructions } } tender { id } } customer { uuid name email phone } discounts { id title promocode } items { id category comments name menu menuId quantity itemTotal servingQty modifiers { name priority options { name price quantity total } } } } } }`;
+
+/**
+ * ZE1: Zuppler's own record of each edit made after the order was placed. Field names from live
+ * introspection (docs/reports/2026-12-zuppler-zs0-probe-result.md). The user* fields are left out.
+ */
+export const LOAD_ORDER_QUERY = loadOrderQuery(" adjustments { id state comments subtotal tax tip total deliveryCharge serviceCharge discount insertedAt failReason }");
+
+/** The query as it was before ZE1: used only if Zuppler ever refuses the adjustments fields, so orders keep arriving. */
+export const LOAD_ORDER_QUERY_BASE = loadOrderQuery("");
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
@@ -158,6 +168,12 @@ export function mapZupplerGraphqlOrder(resp: any): MappedZupplerOrder {
     item_id: it.id != null && it.id !== "" ? String(it.id) : null,
   }));
 
+  // ZE1: a charge staff added after the order was placed, as a line of its own.
+  for (const a of addedChargeLines(order.adjustments, rawItems, totals.subtotal)) {
+    items.push({ name: a.name, price: `$${a.amount.toFixed(2)}`, modifiers: [] });
+    lineItems.push({ name: a.name, quantity: 1, item_total: a.amount, category: null, menu_id: null, item_id: a.id });
+  }
+
   // Additive, 2026-10-02 (migration 046): the discounts and their promo
   // codes. Already in LOAD_ORDER_QUERY (carts { discounts { id title
   // promocode } }) and in rawPayload; only the dollar total was mapped.
@@ -219,6 +235,7 @@ export function mapZupplerGraphqlOrder(resp: any): MappedZupplerOrder {
       })(),
       items,
       lineItems: lineItems.length ? lineItems : null,
+      ...(resp?.adjustments_unread ? { linesPartial: true } : {}),
       discounts,
       itemsTotal: money(totals.subtotal),
       tax: money(totals.tax),
@@ -243,6 +260,35 @@ export function mapZupplerGraphqlOrder(resp: any): MappedZupplerOrder {
       rawPayload: resp,
     },
   };
+}
+
+/**
+ * ZE1: the lines to show for successful adjustments that added food money.
+ *
+ * Lines only, never money: Zuppler's `totals` already include every successful
+ * adjustment (#3c437f87: one of -404 subtotal / -40 tax / -444 total, and
+ * totals.total had moved by exactly that), so adding them would count twice.
+ *
+ * Shown only when some of the successful adjustments are exactly what separates
+ * the cart's lines from totals.subtotal (the rest are in the cart already). When the cart already adds up, Zuppler put
+ * the charge in the cart and a second line would have the kitchen make it twice.
+ */
+export function addedChargeLines(adjustments: any, rawItems: any[], subtotal: any): { id: string; name: string; amount: number }[] {
+  const ok = (Array.isArray(adjustments) ? adjustments : []).filter((a) => a && str(a.state)?.toLowerCase() === "success");
+  if (!ok.length) return [];
+  const cents = (v: any) => Math.round((money(v) ?? 0) * 100);
+  const sum = (xs: any[]) => xs.reduce((n: number, v) => n + cents(v), 0);
+  const gap = cents(subtotal) - sum(rawItems.map((it) => it?.itemTotal));
+  if (gap === 0) return [];
+  // All of them first, then the fewest left out. An order has a handful; past 10 only "all" is tried.
+  let missing: any[] | null = sum(ok.map((a) => a.subtotal)) === gap ? ok : null;
+  for (let mask = 1; !missing && ok.length <= 10 && mask < 1 << ok.length; mask++) {
+    const part = ok.filter((_, i) => !(mask & (1 << i)));
+    if (part.length && sum(part.map((a) => a.subtotal)) === gap) missing = part;
+  }
+  return (missing ?? [])
+    .filter((a) => cents(a.subtotal) > 0)
+    .map((a) => ({ id: `adjustment:${a.id}`, name: scrubPii(str(a.comments) ?? "").slice(0, 120) || "Added charge", amount: cents(a.subtotal) / 100 }));
 }
 
 /**
@@ -274,11 +320,24 @@ export function mapZupplerDiscounts(carts: any[], orderDiscount: number | null):
 
 /** Fetches the full order from Zuppler's GraphQL API by uuid. */
 export async function fetchZupplerOrder(orderUuid: string): Promise<any> {
+  try {
+    return await loadOrder(orderUuid, LOAD_ORDER_QUERY);
+  } catch (err) {
+    // One bad field fails the whole answer, so a GraphQL error is tried once without the adjustments; an outage still throws.
+    const why = err instanceof Error ? err.message : String(err);
+    if (!/GraphQL errors:|cannot query field/i.test(why)) throw err;
+    console.error("Zuppler answered with errors, reading the order without adjustments -", why.slice(0, 300));
+    // Marked, so the missing added-charge lines are not taken for removed ones (linesPartial).
+    return { ...(await loadOrder(orderUuid, LOAD_ORDER_QUERY_BASE)), adjustments_unread: true };
+  }
+}
+
+async function loadOrder(orderUuid: string, query: string): Promise<any> {
   const res = await fetch(ZUPPLER_GRAPHQL_ENDPOINT, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
-      query: LOAD_ORDER_QUERY,
+      query,
       variables: { order_uuid: orderUuid },
     }),
   });

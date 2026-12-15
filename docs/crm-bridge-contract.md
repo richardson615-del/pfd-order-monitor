@@ -1740,6 +1740,17 @@ the cap). A re-read that changes nothing writes nothing (no revision, and
 `updated_at` was not a change signal for Zuppler orders). A re-read that
 changes something writes one **revision**.
 
+**Edits made after delivery (ZE1, 2026-12-15; no change to the feed's shape).**
+Every "Order Updated" email causes a re-read (until something changed or the
+email is 10 minutes old), unless a revision was stored after it arrived; an email with no receipt link is matched by the order number
+in its subject. Orders past the hot window are re-read every 2 h on the first
+day and once a day until 9 days after their due time (only orders placed from
+Dec 8, 2026 on, up to 40 every 15 minutes). A charge staff add to a placed
+order shows as its own entry in `items` and `line_items`, with `category` and
+`menu_id` null and `item_id` = `adjustment:<Zuppler id>`; the money fields are
+Zuppler's own totals, which already include it. A change found more than 2 h
+after the due time never reaches the kitchen (`kitchen_notified: false`).
+
 **The feed.**
 
 ```

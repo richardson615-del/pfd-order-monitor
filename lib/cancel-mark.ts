@@ -15,11 +15,16 @@ import { supabaseAdmin } from "./supabase-server";
  * wins even when two arrive together; printed_at and completed_at are never
  * touched (a ticket that printed and food that went out are facts).
  */
-export type CancelNotice = "send" | "already_cancelled" | "already_completed";
+export type CancelNotice = "send" | "already_cancelled" | "already_completed" | "long_over";
 
-export function cancelNoticeFor(first: boolean, completedAt: string | null | undefined): CancelNotice {
+/** ZE1: orders are now re-read for days after delivery; a cancel found this long after the due time tells the kitchen nothing. */
+export const CANCEL_NOTICE_OVERDUE_MS = 2 * 3600_000;
+
+export function cancelNoticeFor(first: boolean, completedAt: string | null | undefined, dueTime?: string | null, nowMs: number = Date.now()): CancelNotice {
   if (!first) return "already_cancelled";
   if (completedAt) return "already_completed";
+  const due = dueTime ? Date.parse(dueTime) : NaN;
+  if (Number.isFinite(due) && nowMs - due > CANCEL_NOTICE_OVERDUE_MS) return "long_over";
   return "send";
 }
 
@@ -30,9 +35,10 @@ export async function markOrderCancelled(orderId: string, now: string): Promise<
     .update({ status: "cancelled", cancelled_at: now })
     .eq("id", orderId)
     .is("cancelled_at", null)
-    .select("completed_at")
+    .select("completed_at, due_time")
     .maybeSingle();
   const first = Boolean(data);
   const completedAt = (data as { completed_at?: string | null } | null)?.completed_at ?? null;
-  return { first, notice: cancelNoticeFor(first, completedAt), completedAt };
+  const dueTime = (data as { due_time?: string | null } | null)?.due_time ?? null;
+  return { first, notice: cancelNoticeFor(first, completedAt, dueTime, Date.parse(now)), completedAt };
 }

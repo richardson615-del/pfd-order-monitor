@@ -3,7 +3,7 @@
  * Reads only what the poller needs; never selects customer columns.
  */
 import { supabaseAdmin } from "./supabase-server";
-import { HOT_AHEAD_MS, HOT_CANDIDATES_MAX, HOT_OVERDUE_MS, parseMode, type ExistingOrder, type HotOrder, type PollMode, type PollRunRecord, type PollStore, type SeenRow } from "./zuppler-poll";
+import { HOT_AHEAD_MS, HOT_CANDIDATES_MAX, HOT_OVERDUE_MS, LATE_BACK_MS, LATE_PLACED_FROM_MS, parseMode, type ExistingOrder, type HotOrder, type LateOrder, type PollMode, type PollRunRecord, type PollStore, type SeenRow } from "./zuppler-poll";
 
 const CHUNK = 200;
 const chunks = <T,>(xs: T[], n = CHUNK) => Array.from({ length: Math.ceil(xs.length / n) }, (_, i) => xs.slice(i * n, i * n + n));
@@ -129,6 +129,35 @@ export function supabasePollStore(admin: any = supabaseAdmin()): PollStore {
       }));
     },
 
+    // ZE1: orders past the hot window, for the late re-read. Paged: ten days can pass PostgREST's 1000-row page.
+    async lateOrders(nowMs: number): Promise<LateOrder[]> {
+      const rows: { external_id: string; due_time: string }[] = [];
+      for (let from = 0; ; from += 1000) {
+        const { data, error } = await admin
+          .from("orders")
+          .select("external_id, due_time")
+          .eq("source", "zuppler")
+          .is("cancelled_at", null)
+          .gte("received_at", iso(LATE_PLACED_FROM_MS))
+          .gte("due_time", iso(nowMs - LATE_BACK_MS))
+          .lt("due_time", iso(nowMs - HOT_OVERDUE_MS))
+          .order("due_time", { ascending: true })
+          .order("id", { ascending: true })
+          .range(from, from + 999);
+        if (error) throw new Error(`late orders read failed: ${error.message}`);
+        rows.push(...(data ?? []));
+        if ((data ?? []).length < 1000) break;
+      }
+      const uuids = rows.map((r) => String(r.external_id).toLowerCase());
+      const readAt = new Map<string, string>();
+      for (const part of chunks(uuids)) {
+        const { data, error } = await admin.from("zuppler_hot_reads").select("order_uuid, read_at").in("order_uuid", part);
+        if (error) throw new Error(`zuppler_hot_reads read failed: ${error.message}`);
+        for (const r of data ?? []) readAt.set(r.order_uuid, r.read_at);
+      }
+      return rows.map((r, i) => ({ uuid: uuids[i]!, dueAt: r.due_time, rereadAt: readAt.get(uuids[i]!) ?? null }));
+    },
+
     async markReread(uuids: string[], atMs: number) {
       const rows = [...new Set(uuids.map((u) => u.toLowerCase()))].map((order_uuid) => ({ order_uuid, read_at: iso(atMs) }));
       for (const part of chunks(rows)) {
@@ -137,29 +166,4 @@ export function supabasePollStore(admin: any = supabaseAdmin()): PollStore {
       }
     },
   };
-}
-
-/**
- * ZA5: true when the poller is live and has already re-read (or ingested,
- * updated, cancelled) this order at or after `sinceIso` - so an "Order
- * Updated" email that arrived before that re-read has nothing left to add and
- * must not trigger a second one. Any doubt -> false (the email re-reads).
- */
-export function pollerActedSince(seen: { last_action: string | null; last_action_at: string | null } | null, mode: PollMode, sinceIso: string | null): boolean {
-  if (mode !== "live" || !seen?.last_action || !seen.last_action_at || !sinceIso) return false;
-  if (!/^(reread|update|ingest|cancel):/.test(seen.last_action) || /:error$/.test(seen.last_action)) return false;
-  const acted = Date.parse(seen.last_action_at);
-  const since = Date.parse(sinceIso);
-  return Number.isFinite(acted) && Number.isFinite(since) && acted >= since;
-}
-
-export async function pollerAlreadyReread(orderUuid: string, sinceIso: string | null, admin: any = supabaseAdmin()): Promise<boolean> {
-  try {
-    const mode = await readPollMode(admin);
-    if (mode !== "live") return false;
-    const { data } = await admin.from("zuppler_poll_seen").select("last_action, last_action_at").eq("order_uuid", orderUuid.toLowerCase()).maybeSingle();
-    return pollerActedSince(data ?? null, mode, sinceIso);
-  } catch {
-    return false;
-  }
 }

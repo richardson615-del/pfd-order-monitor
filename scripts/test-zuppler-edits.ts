@@ -250,7 +250,7 @@ t("an edit made the day after delivery is read: once per reconcile, longest-unre
   assert.equal((await run("live", 2, "slow_run")).ing.calls.length, 0, "quiet hours");
 });
 
-t("the late pass stops after 3 failed reads in a row, and doesn't run once Zuppler rate-limits", async () => {
+t("the late pass stops after 3 failed reads in a row, and shrinks once Zuppler rate-limits", async () => {
   const { store } = memStore("live", []);
   store.lateOrders = async () => Array.from({ length: 20 }, (_, i) => ({ uuid: U(i), dueAt: ago(30 * H), rereadAt: null }));
   const down = ingestSpy("error");
@@ -264,7 +264,28 @@ t("the late pass stops after 3 failed reads in a row, and doesn't run once Zuppl
   const ing = ingestSpy("updated");
   await runPoll({ store: again.store, source: limited as any, ingest: ing.ingest, now: () => NOW, sleep: async () => {} }, { maxSweeps: 2 });
   assert.equal(searches, 3);
-  assert.equal(ing.calls.length, 0);
+  assert.equal(ing.calls.length, 10, "only the gentle pass, not the full 40");
+});
+
+t("search answering 429: orders we hold are still re-read - 10 a run, hot first, late every 5th minute, stop on a failure", async () => {
+  const limited = { ...source([]), search: async () => { throw new ZupplerHttpError("search answered 429", 429); } } as any;
+  const run = async (status: ZupplerIngestResult["status"], at: number, hotN = 4, mode: PollMode = "live", quiet?: "slow_run") => {
+    const { store } = memStore(mode, []);
+    store.hotOrders = async (n) => Array.from({ length: hotN }, (_, i) => ({ uuid: U(i), dueAt: new Date(n + M).toISOString(), rereadAt: null, status: "accepted", driverStatus: null, cancelled: false }));
+    store.lateOrders = async (n) => Array.from({ length: 20 }, (_, i) => ({ uuid: U(100 + i), dueAt: new Date(n - 30 * H).toISOString(), rereadAt: null }));
+    const ing = ingestSpy(status);
+    const sum = await runPoll({ store, source: limited, ingest: ing.ingest, now: () => at, ...(quiet ? { quiet: async () => quiet } : {}) }, { maxSweeps: 3 });
+    return { calls: ing.calls, sum };
+  };
+  const five = await run("duplicate", NOW);
+  assert.equal(five.sum.sweeps.length, 1, "still one search a run");
+  assert.deepEqual(five.calls.slice(0, 5), [U(0), U(1), U(2), U(3), U(100)]);
+  assert.equal(five.calls.length, 10);
+  assert.equal((await run("duplicate", NOW + M)).calls.length, 4, "hot only between");
+  assert.equal((await run("duplicate", NOW, 30)).calls.length, 10);
+  assert.equal((await run("error", NOW)).calls.length, 1, "orders can't be read either: leave the host alone");
+  assert.equal((await run("duplicate", NOW, 4, "shadow")).calls.length, 0);
+  assert.equal((await run("duplicate", NOW, 4, "live", "slow_run")).calls.length, 0);
 });
 
 t("a total change whose load fails is tried again on the next sweep", async () => {

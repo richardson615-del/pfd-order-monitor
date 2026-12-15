@@ -43,6 +43,12 @@ On Nov 27 the Gmail poll re-read an order from Zuppler whenever it recognised th
 - When a re-read failed after a total changed, the poller still saved the new total and never tried again. It now retries.
 - An added charge now shows as a line on the order. Money still comes from Zuppler's `totals`: adding the adjustment as well would have counted it twice.
 
+## Found after the merge: the order search is down
+
+The public `/api/health` page on 2026-12-15 23:09 UTC: poller live, **last good search Dec 9 20:32 UTC**, latest failure "http 429: search answered 429". ZP2 (#227) ends the run on a 429, so neither the 2-minute re-read nor ZE1's late re-read could run, and since Dec 9 edits have depended on the webhook and the email.
+
+The follow-up PR re-reads orders we already hold without a search: at most 10 a run, kitchen orders first, stopping at the first failed read. It does not fix the search. Whether Zuppler also limits single-order reads is Data missing.
+
 ## Data missing
 
 - #b295085a's bridge row and revisions, and what Zuppler returns for it now (brief, unknowns 1 and 2).
@@ -52,6 +58,7 @@ On Nov 27 the Gmail poll re-read an order from Zuppler whenever it recognised th
 
 ## STOP (Nick)
 
+0. **Get the search limit lifted.** Email help@zuppler.com / Kate Chynret: "Our order search, POST https://orders-api5.zuppler.com/v6/search, has answered HTTP 429 since Dec 9, 20:32 UTC, at about one call a minute. What is the limit for our user, and can you raise it or unblock us?"
 1. **Weeks before Dec 8 are not re-read. This needs your decision.** The CRM adds a payout adjustment by itself when a revision lands on a closed week. Re-reading old orders would pay restaurants without your approval, and would pay #b295085a a second time unless it is left out. Until then the CRM's "Zuppler edits after payout" page cannot show an old edit the bridge never read. Recommended: a one-off read-only comparison of Zuppler and the bridge since Sep 15, as a list for you. To approve it, reply: "run the ZE back-pay comparison, read-only, on the production bridge".
 2. **Find out why the email failed.** In the info@pfdworks.com mailbox open "Attention: Order Updated ... (#b295085a)" from Nov 27 and note the From address, and whether it has a "View receipt" link. In Supabase, bridge project, Table Editor, `monitored_inboxes`: check that a row for info@pfdworks.com is active and that its `sender_filter` includes that From address. If it doesn't, the email path is still blind.
 3. **Lowered orders.** The brief's default is to list them, not deduct them. The CRM's existing code (`src/lib/order-changes.ts`, `applyPayout`) already adds a negative adjustment when an order is lowered after its week closed, and ZE1 will find more of those. Say whether to keep or stop that.

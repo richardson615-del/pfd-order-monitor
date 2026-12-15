@@ -57,6 +57,10 @@ test("printed_at is NEVER cleared by a cancellation", () => {
 // Depot #340 (2026-11-20): one cancel printed twice, an hour after the kitchen finished the order.
 test("a cancel notice prints once, and never for an order already completed", () => {
   assert.equal(cancelNoticeFor(true, null), "send");
+  // ZE1: a cancel found days later by the late re-read prints nothing; one at 1 h past due still does.
+  const at = Date.parse("2026-12-14T20:00:00Z");
+  assert.equal(cancelNoticeFor(true, null, "2026-12-14T19:00:00Z", at), "send");
+  assert.equal(cancelNoticeFor(true, null, "2026-12-11T19:00:00Z", at), "long_over");
   assert.equal(cancelNoticeFor(false, null), "already_cancelled");
   assert.equal(cancelNoticeFor(true, "2026-11-21T01:05:27Z"), "already_completed");
   assert.equal(cancelNoticeFor(false, "2026-11-21T01:05:27Z"), "already_cancelled");

@@ -65,6 +65,8 @@ export interface CanonicalOrderInput {
    * Zuppler only; null for every other source.
    */
   lineItems?: LineItem[] | null;
+  /** ZE1: read without Zuppler's adjustments, so `items` / `lineItems` may lack an added charge. An order we hold keeps its lines. */
+  linesPartial?: boolean;
   /**
    * Additive, 2026-10-02 (migration 046, prs-crm marketing engine): the
    * order's discounts with their promo codes, from carts[].discounts. Zuppler
@@ -311,6 +313,10 @@ export async function ingestOrder(
     }
 
     const next = revisableColumns(input);
+    if (input.linesPartial) {
+      delete next.items;
+      delete next.line_items;
+    }
 
     // ED3: details dispatch corrected in the CRM are not put back by a revision.
     // Read on its own so the dedupe read above never depends on migration 069.
@@ -559,6 +565,9 @@ export interface RevisionDeps {
   resend?: (order: Record<string, any>, summary: string[]) => Promise<{ channels: { channel: string; ok: boolean }[] }>;
 }
 
+/** ZE1: past this long after the due time, a change never reaches the kitchen (the CRM still gets the revision). */
+export const KITCHEN_CHANGE_OVERDUE_MS = 2 * 3600_000;
+
 export async function applyZupplerRevision(
   existing: Record<string, any>,
   changes: Record<string, unknown>,
@@ -573,7 +582,10 @@ export async function applyZupplerRevision(
   const after = { ...existing, ...changes };
   const { heldFromKitchen } = await import("./advance-order");
   // A held advance order hasn't reached the kitchen yet: its release prints the current version, so no UPDATED slip.
-  const kitchen = isKitchenChange(existing, changes) && updateReprints(existing as any, nowMs) && !heldFromKitchen(existing, nowMs);
+  // ZE1: an edit found long after the due time is about money; the food is made. No slip, no ring.
+  const dueMs = after.due_time ? Date.parse(String(after.due_time)) : NaN;
+  const mealOver = Number.isFinite(dueMs) && nowMs - dueMs > KITCHEN_CHANGE_OVERDUE_MS;
+  const kitchen = isKitchenChange(existing, changes) && updateReprints(existing as any, nowMs) && !heldFromKitchen(existing, nowMs) && !mealOver;
   const summary = kitchen ? kitchenSummary(existing, after) : [];
   const revision = buildRevision(existing, changes, {
     source: input.revisionSource === "crm" ? "crm" : "zuppler",
@@ -607,11 +619,10 @@ export async function applyZupplerRevision(
     ...(kitchen ? { order_changed_at: at, order_change_summary: summary } : {}),
   };
 
-  const { data: rev, error: rpcError } = await admin.rpc("apply_order_revision", {
-    p_order_id: existing.id,
-    p_patch: patch,
-    p_revision: revision,
-  });
+  const record = () => admin.rpc("apply_order_revision", { p_order_id: existing.id, p_patch: patch, p_revision: revision });
+  let { data: rev, error: rpcError } = await record();
+  // ZE1: once written without a revision the change is never seen again, and a closed pay week misses it. Try twice.
+  if (rpcError) ({ data: rev, error: rpcError } = await record());
 
   if (rpcError) {
     // Never lose the corrected money over the record of it: write the order

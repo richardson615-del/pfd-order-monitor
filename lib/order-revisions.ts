@@ -18,6 +18,7 @@
  * item comments, which are the customer's own words).
  */
 import { orderChangeSummary } from "./crm-orders";
+import { scrubPii } from "./scrub-pii";
 
 export type RevisionSource = "zuppler" | "crm" | "phone";
 export type DetectedVia = "poll" | "reconcile" | "email" | "webhook" | "crm_edit" | "unknown";
@@ -48,19 +49,7 @@ export function sameCents(a: unknown, b: unknown): boolean {
   return cents(a) === cents(b);
 }
 
-/**
- * Takes anything that looks like contact data out of free text: email
- * addresses, and any run of 7+ digits (spaces, dots, dashes and brackets
- * allowed between them) - a phone number, or worse. Keeps short numbers
- * ("2x", "$4.50", "#12").
- */
-export function scrubPii(s: string): string {
-  return s
-    .replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, "[removed]")
-    .replace(/\(?(?:\+?\d[\s().-]*){7,}/g, (m) => (m.replace(/\D/g, "").length >= 7 ? "[removed] " : m))
-    .replace(/\s+/g, " ")
-    .trim();
-}
+export { scrubPii };
 
 type ItemLike = { name?: unknown; modifiers?: unknown };
 const itemLine = (it: ItemLike) => {

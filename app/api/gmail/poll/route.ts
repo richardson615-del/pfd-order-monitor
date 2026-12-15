@@ -11,7 +11,7 @@ import {
 import { ingestOrder } from "@/lib/canonical";
 import { extractZupplerOrderUuid, isZupplerOrderEmail } from "@/lib/zuppler-email";
 import { ingestZupplerOrderByUuid } from "@/lib/zuppler-ingest";
-import { pollerAlreadyReread } from "@/lib/zuppler-poll-store";
+import { isOrderUpdatedEmail, recordUpdateEmail, updateEmailSettled, updatedOrderNumber, zupplerUuidByNumber } from "@/lib/zuppler-update-email";
 
 import { recordCronRun, checkMonitorAlive } from "@/lib/cron-liveness";
 import { composeSmsAlert, sendSms, sendWebhook } from "@/lib/alerts";
@@ -135,16 +135,20 @@ export async function GET(req: NextRequest) {
         // and little else. Only the uuid is taken from the email, so this is
         // the same order the webhook would produce.
         if (html && isZupplerOrderEmail(subject, html)) {
-          const zupplerUuid = await extractZupplerOrderUuid(html);
+          const updated = isOrderUpdatedEmail(subject);
+          const updatedNumber = updatedOrderNumber(subject);
+          // ZE1: an update email without a readable receipt link still names an order we hold.
+          const zupplerUuid =
+            (await extractZupplerOrderUuid(html)) ?? (updatedNumber ? await zupplerUuidByNumber(updatedNumber, admin) : null);
           if (zupplerUuid) {
-            // ZA5: edits come by API now. An "Order Updated" email the live
-            // poller has already re-read past is a backup with nothing to add -
-            // never a second re-read of the same order.
-            if (/order updated/i.test(subject) && (await pollerAlreadyReread(zupplerUuid, internalDate))) {
-              note("zuppler_update_already_reread");
+            // ZE1: every "Order Updated" email gets one re-read, unless a
+            // revision was stored after it arrived (lib/zuppler-update-email.ts).
+            if (updated && (await updateEmailSettled(messageId, zupplerUuid, internalDate, admin))) {
+              note("zuppler_update_settled");
               continue;
             }
             const z = await ingestZupplerOrderByUuid(zupplerUuid, { emailReceivedAt: internalDate, firstSeenVia: "email" });
+            if (updated) await recordUpdateEmail(messageId, zupplerUuid, internalDate, z.status, admin);
             if (z.status === "created") {
               created++;
             } else if (z.status === "unmapped") {

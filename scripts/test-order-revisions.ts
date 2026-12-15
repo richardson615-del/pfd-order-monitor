@@ -37,6 +37,7 @@ import {
 } from "../lib/order-revisions";
 import { revisionFields } from "../lib/crm-orders";
 import { detectedViaOf } from "../lib/zuppler-ingest";
+import { addedChargeLines, mapZupplerGraphqlOrder } from "../lib/zuppler-mapper";
 import {
   HOT_EVERY_MS,
   LOADS_PER_RUN_CAP,
@@ -270,6 +271,58 @@ t("a price-only change to the same lines is money-only", () => {
   assert.equal(isKitchenChange(before, { items: [{ name: "2x Fries", price: "$6.00", modifiers: [] }] }), true);
 });
 
+// ZE1: J & L Liquors #b295085a (Nov 27): $23.99 + $2.34 tax, then a $16.00 + $1.56 charge added by staff.
+// Service / delivery / tip are made up to reach the order's real $39.18 and $56.74 totals.
+const jl = (state: string | null) => {
+  const on = state === "success";
+  return mapZupplerGraphqlOrder({ data: { order: {
+    uuid: "b295085a-0000-4000-8000-000000000000", shortUuid: "b295085a", state: "confirmed", dueTime: new Date(T0 + H).toISOString(),
+    totals: { subtotal: on ? 3999 : 2399, tax: on ? 390 : 234, service: 486, delivery: 799, tip: 0, discount: 0, hidden: 0, includedTax: 0, total: on ? 5674 : 3918 },
+    adjustments: state ? [{ id: 91, state, comments: "J&L Charge for 1.75L Bottle", subtotal: 1600, tax: 156, tip: 0, total: 1756 }] : [],
+    carts: [{ restaurantId: 1, items: [{ id: "i1", name: "Stoli 750ml", quantity: 1, itemTotal: 2399 }], customer: {}, settings: { service: { id: "DELIVERY" } } }],
+  } } });
+};
+const jlInput = (state: string | null): CanonicalOrderInput => ({ source: "zuppler", externalId: "b295085a", restaurantId: "r1", ...jl(state).canonical });
+
+t("ZE1: one successful adjustment = one revision with its deltas and its line; the replay = none", async () => {
+  const { calls, resent } = await revise(jlInput(null), jlInput("success"));
+  assert.equal(calls.rpc.length, 1);
+  const { p_patch, p_revision } = calls.rpc[0].args;
+  assert.deepEqual(p_revision.money_delta, { items_total: 1600, tax: 156, customer_total: 1756 });
+  assert.equal(p_patch.items_total, 39.99);
+  assert.equal(p_patch.tax, 3.9);
+  assert.equal(p_patch.customer_total, 56.74);
+  assert.deepEqual(p_patch.line_items[1], { name: "J&L Charge for 1.75L Bottle", quantity: 1, item_total: 16, category: null, menu_id: null, item_id: "adjustment:91" });
+  assert.deepEqual(p_revision.diff.items, { added: ["J&L Charge for 1.75L Bottle"], removed: [] });
+  assert.equal(resent.length, 1, "the kitchen still has it: one UPDATED slip");
+  assert.equal(orderUpdateFields(storedRow(jlInput("success"), DEDUPE_SELECT), revisableColumns(jlInput("success"))), null);
+});
+
+t("ZE1: a failed or pending adjustment changes nothing", () => {
+  for (const state of ["failed", "pending"]) assert.equal(orderUpdateFields(storedRow(jlInput(null), DEDUPE_SELECT), revisableColumns(jlInput(state))), null);
+});
+
+t("ZE1: no second line when Zuppler also put the charge in the cart, and none for a credit or an unexplained gap", () => {
+  const adj = [{ id: 1, state: "success", comments: "Bigger bottle", subtotal: 1600 }];
+  assert.equal(addedChargeLines(adj, [{ itemTotal: 2399 }], 3999).length, 1);
+  assert.equal(addedChargeLines(adj, [{ itemTotal: 2399 }, { itemTotal: 1600 }], 3999).length, 0);
+  assert.equal(addedChargeLines(adj, [{ itemTotal: 2399 }], 4100).length, 0);
+  // A later edit that Zuppler put in the cart doesn't hide the charge that isn't there.
+  const two = [...adj, { id: 3, state: "success", comments: "Swap", subtotal: 500 }];
+  assert.deepEqual(addedChargeLines(two, [{ itemTotal: 2899 }], 4499).map((l) => l.name), ["Bigger bottle"]);
+  assert.equal(addedChargeLines([{ id: 2, state: "success", subtotal: -404 }], [{ itemTotal: 5236 }], 4832).length, 0);
+  assert.equal(addedChargeLines([{ ...adj[0], comments: null }], [{ itemTotal: 2399 }], 3999)[0]!.name, "Added charge");
+  assert.doesNotMatch(addedChargeLines([{ ...adj[0], comments: "Call 615-555-0142" }], [{ itemTotal: 2399 }], 3999)[0]!.name, /0142/);
+});
+
+t("ZE1: an edit found 2 h after the due time is a revision, with no slip and no ring", async () => {
+  const late = { ...jlInput(null), dueTime: new Date(T0 - 3 * H).toISOString() };
+  const { calls, resent } = await revise(late, { ...jlInput("success"), dueTime: late.dueTime });
+  assert.equal(calls.rpc[0].args.p_revision.kitchen, false);
+  assert.equal(calls.rpc[0].args.p_revision.money_delta.items_total, 1600);
+  assert.equal(resent.length, 0);
+});
+
 t("an item change on a completed order changes the record quietly", async () => {
   const after = mapped({ items: [{ name: "Cheeseburger", price: "$9.00", modifiers: [] }] });
   const { calls, resent } = await revise(mapped(), after, { status: "completed" });
@@ -287,6 +340,7 @@ t("a held advance order (not in the kitchen yet) gets no UPDATED slip - its rele
 t("if the revision can't be recorded, the corrected order is still written", async () => {
   const { r, calls, resent } = await revise(mapped(), mapped({ tip: 5, customerTotal: 22.16 }), {}, { rpcError: "function missing" });
   assert.equal(r.status, "updated");
+  assert.equal(calls.rpc.length, 2, "tried twice before giving up on the record");
   assert.equal(calls.updates.length, 1);
   assert.equal(calls.updates[0].tip, 5);
   assert.equal(resent.length, 0);

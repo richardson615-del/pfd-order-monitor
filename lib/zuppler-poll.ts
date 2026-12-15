@@ -102,6 +102,15 @@ export const LATE_EVERY_MS = 24 * 3600_000;
 export const LATE_MAX_PER_PASS = 40;
 export const LATE_STOP_AFTER_ERRORS = 3;
 /**
+ * ZE1: while Zuppler rate-limits the SEARCH (no search has
+ * worked since Dec 9 2026), orders we already hold are still re-read by uuid, which needs no
+ * search. Gently: this many a run in all, stopping at the first failed read,
+ * because the webhook loads new orders from the same host.
+ */
+export const LIMITED_LOADS_PER_RUN = 10;
+/** The late pass normally follows a good reconcile; with no search it runs on every 5th minute. */
+export const LIMITED_LATE_EVERY_MIN = 5;
+/**
  * Only orders placed from Tue Dec 8 2026 (Chicago) on. The CRM pays a revision
  * on a closed week by itself, so re-reading older weeks would move money that
  * Nick approves by hand (#b295085a was already paid that way).
@@ -473,7 +482,7 @@ async function sweep(deps: PollDeps, mode: PollMode, kind: SweepKind, window: { 
  * HOT_EVERY_MS old, soonest due first, within what's left of the budget and
  * before the deadline. Live mode only (the caller checks).
  */
-export async function hotPass(deps: PollDeps, budget: LoadBudget, summary: HotSummary, deadline: number): Promise<void> {
+export async function hotPass(deps: PollDeps, budget: LoadBudget, summary: HotSummary, deadline: number, stopOnError = false): Promise<void> {
   if (!deps.store.hotOrders) return;
   const now = deps.now ?? Date.now;
   const t = now();
@@ -499,6 +508,7 @@ export async function hotPass(deps: PollDeps, budget: LoadBudget, summary: HotSu
     done.push(o.uuid);
     summary.read++;
     summary.results[r.status] = (summary.results[r.status] ?? 0) + 1;
+    if (stopOnError && r.status === "error") break;
   }
   // Stamped even when the read failed, so one broken order is retried on the
   // same 100 s rhythm rather than on every sweep.
@@ -506,7 +516,7 @@ export async function hotPass(deps: PollDeps, budget: LoadBudget, summary: HotSu
 }
 
 /** ZE1: one late pass, longest-unread first, within what's left of the cap and before the deadline. Live mode only. */
-export async function latePass(deps: PollDeps, budget: LoadBudget, summary: HotSummary, deadline: number): Promise<void> {
+export async function latePass(deps: PollDeps, budget: LoadBudget, summary: HotSummary, deadline: number, stopAfter = LATE_STOP_AFTER_ERRORS): Promise<void> {
   if (!deps.store.lateOrders) return;
   const now = deps.now ?? Date.now;
   const t = now();
@@ -524,7 +534,7 @@ export async function latePass(deps: PollDeps, budget: LoadBudget, summary: HotS
     summary.results[r.status] = (summary.results[r.status] ?? 0) + 1;
     // Zuppler is down: leave the rest unread and unstamped for the next pass.
     failures = r.status === "error" ? failures + 1 : 0;
-    if (failures >= LATE_STOP_AFTER_ERRORS) break;
+    if (failures >= stopAfter) break;
   }
   summary.capped += due.length - done.length;
   if (done.length < due.length) console.log("zuppler poll: late re-read capped", JSON.stringify({ due: due.length, read: done.length }));
@@ -575,6 +585,8 @@ export async function runPoll(deps: PollDeps, opts: { maxSweeps?: number; budget
   const loads = newBudget(opts.loadCap ?? LOADS_PER_RUN_CAP);
   const hot: HotSummary = { due: 0, read: 0, capped: 0, results: {} };
   let lateWanted = false;
+  let limited = false;
+  let lateRan = false;
   const late: HotSummary = { due: 0, read: 0, capped: 0, results: {} };
   const deadline = t0 + (opts.hotDeadlineMs ?? HOT_DEADLINE_MS);
   try {
@@ -595,6 +607,7 @@ export async function runPoll(deps: PollDeps, opts: { maxSweeps?: number; budget
       // run's live window still starts from the last success, so nothing is lost.
       if (isRateLimited(live)) {
         lateWanted = false;
+        limited = true;
         break;
       }
 
@@ -607,7 +620,10 @@ export async function runPoll(deps: PollDeps, opts: { maxSweeps?: number; budget
         lateWanted = rec.ok;
         if (rec.ok) await deps.store.setReconciled(startedRec);
         else await deps.store.setReconciled(startedRec - RECONCILE_EVERY_MS + RECONCILE_RETRY_MS);
-        if (isRateLimited(rec)) break;
+        if (isRateLimited(rec)) {
+          limited = true;
+          break;
+        }
       }
 
       // ZS1: orders the sweeps just loaded count as read; then the hot pass (not on a ZQ1 slow run).
@@ -622,8 +638,22 @@ export async function runPoll(deps: PollDeps, opts: { maxSweeps?: number; budget
         }
       }
     }
+    // ZE1: no search, so re-read what we hold (LIMITED_LOADS_PER_RUN). The kitchen's orders first.
+    if (mode === "live" && !slow && limited) {
+      loads.cap = Math.min(loads.cap, loads.loads + LIMITED_LOADS_PER_RUN);
+      try {
+        await hotPass(deps, loads, hot, deadline, true);
+        if (!hot.results.error && Math.floor(t0 / 60_000) % LIMITED_LATE_EVERY_MIN === 0) {
+          lateRan = true;
+          await latePass(deps, loads, late, deadline, 1);
+        }
+      } catch (err) {
+        console.error("zuppler poll: re-read without search failed -", failureReason(err));
+      }
+    }
     // ZE1: after the last sweep, so it only ever uses what the kitchen's orders left.
-    if (mode === "live" && !slow && lateWanted) {
+    if (mode === "live" && !slow && lateWanted && !limited) {
+      lateRan = true;
       try {
         await latePass(deps, loads, late, deadline);
       } catch (err) {
@@ -638,7 +668,7 @@ export async function runPoll(deps: PollDeps, opts: { maxSweeps?: number; budget
     mode,
     quiet,
     sweeps,
-    ...(mode === "live" ? { hot, ...(lateWanted ? { late } : {}), loads: { made: loads.loads, cap: loads.cap, capped: loads.capped } } : {}),
+    ...(mode === "live" ? { hot, ...(lateRan ? { late } : {}), loads: { made: loads.loads, cap: loads.cap, capped: loads.capped } } : {}),
   };
 }
 

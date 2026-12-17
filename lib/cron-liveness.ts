@@ -35,6 +35,7 @@ export const CRON_JOBS: CronJobSpec[] = [
   { job: "monitor_check", label: "Health monitor", everyMinutes: 1, path: "/api/monitor/check" },
   { job: "zuppler_poll", label: "Zuppler API poller", everyMinutes: 1, path: "/api/zuppler/poll" },
   { job: "zuppler_push_worker", label: "Zuppler push worker", everyMinutes: 1, path: "/api/zuppler/push-worker" },
+  { job: "pos_push_worker", label: "POS push worker", everyMinutes: 1, path: "/api/pos/push-worker" },
 ];
 
 export const MONITOR_JOB = "monitor_check";

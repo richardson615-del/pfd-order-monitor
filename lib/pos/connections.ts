@@ -8,6 +8,8 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { decryptPosToken, encryptPosToken } from "./token-crypto";
 import { backoffMs, isRetryable, POS_MAX_ATTEMPTS, redact, shouldPushToPos, toPosOrder, type PosOrderRow } from "./order";
 import { needsRefresh, PosHttpError, squareApi, squareConfig, type SquareApi, type SquareConfig } from "./square";
+import { cloverApi, cloverConfig, cloverNeedsRefresh, type CloverApi, type CloverConfig } from "./clover";
+import type { PosOrder } from "./order";
 
 export const CONN_SELECT =
   "id, restaurant_id, kind, merchant_id, location_id, location_name, access_token_enc, refresh_token_enc, expires_at, status, skip_zuppler_orders, environment, connected_by, connected_at, last_push_at, last_error";
@@ -55,17 +57,24 @@ export async function readConnection(admin: SupabaseClient, restaurantId: string
   return (data as PosConnectionRow | null) ?? null;
 }
 
-/** A live access token, refreshed first when close to expiry. Marks reauth_required when Square says no. */
-export async function liveSquareToken(admin: SupabaseClient, c: PosConnectionRow, api: SquareApi, force = false): Promise<string> {
+/** What refreshing a token needs, per POS. */
+export interface TokenRefresher {
+  label: string; // "Square" | "Clover"
+  refresh(refreshToken: string): Promise<{ accessToken: string; refreshToken: string | null; expiresAt: string | null }>;
+  needsRefresh(expiresAt: string | null): boolean;
+}
+
+/** A live access token, refreshed first when close to expiry. Marks reauth_required when the POS says no. */
+export async function liveToken(admin: SupabaseClient, c: PosConnectionRow, r: TokenRefresher, force = false): Promise<string> {
   const current = decryptPosToken(c.access_token_enc);
-  if (current && !force && !needsRefresh(c.expires_at)) return current;
+  if (current && !force && !r.needsRefresh(c.expires_at)) return current;
   const refresh = decryptPosToken(c.refresh_token_enc);
   if (!refresh) {
-    await markReauth(admin, c.id, "no refresh token on file");
-    throw new PosHttpError(401, "Square connection has no refresh token - reconnect");
+    await markReauth(admin, c.id, r.label, "no refresh token on file");
+    throw new PosHttpError(401, `${r.label} connection has no refresh token - reconnect`);
   }
   try {
-    const t = await api.refresh(refresh);
+    const t = await r.refresh(refresh);
     await admin
       .from("pos_connections")
       .update({
@@ -75,18 +84,82 @@ export async function liveSquareToken(admin: SupabaseClient, c: PosConnectionRow
         updated_at: new Date().toISOString(),
       })
       .eq("id", c.id);
+    // Keep the in-memory row current: Clover rotates refresh tokens, so a second
+    // refresh in the same run must use the new one.
+    c.access_token_enc = encryptPosToken(t.accessToken);
+    if (t.refreshToken) c.refresh_token_enc = encryptPosToken(t.refreshToken);
+    c.expires_at = t.expiresAt;
     return t.accessToken;
   } catch (err) {
     const status = err instanceof PosHttpError ? err.status : null;
-    if (status && status >= 400 && status < 500) await markReauth(admin, c.id, err instanceof Error ? err.message : "refresh refused");
+    if (status && status >= 400 && status < 500) await markReauth(admin, c.id, r.label, err instanceof Error ? err.message : "refresh refused");
     throw err;
   }
 }
 
-async function markReauth(admin: SupabaseClient, id: string, why: string) {
+export function squareRefresher(api: SquareApi): TokenRefresher {
+  return { label: "Square", refresh: (rt) => api.refresh(rt), needsRefresh: (e) => needsRefresh(e) };
+}
+
+export function cloverRefresher(api: CloverApi): TokenRefresher {
+  return { label: "Clover", refresh: (rt) => api.refresh(rt), needsRefresh: (e) => cloverNeedsRefresh(e) };
+}
+
+/** Kept for the Square routes. */
+export function liveSquareToken(admin: SupabaseClient, c: PosConnectionRow, api: SquareApi, force = false): Promise<string> {
+  return liveToken(admin, c, squareRefresher(api), force);
+}
+
+export interface PushOutcome {
+  posOrderId: string;
+  posPaymentId: string | null;
+  totalCents: number;
+  feeCents: number;
+  warnings: string[];
+}
+
+/** One push to whichever POS the connection is, with a single forced refresh on a 401. */
+export async function pushToPos(
+  admin: SupabaseClient,
+  conn: PosConnectionRow,
+  posOrder: PosOrder,
+  pfdOrderId: string,
+  deps: { square?: { cfg: SquareConfig | null; api?: SquareApi }; clover?: { cfg: CloverConfig | null; api?: CloverApi } } = {}
+): Promise<PushOutcome> {
+  if (!conn.location_id) throw new PosHttpError(400, `no ${conn.kind} location chosen`);
+  const loc = conn.location_id;
+  let refresher: TokenRefresher;
+  let send: (token: string) => Promise<PushOutcome>;
+  if (conn.kind === "square") {
+    const cfg = deps.square && deps.square.cfg !== undefined ? deps.square.cfg : squareConfig();
+    if (!cfg) throw new PosHttpError(503, "Square is not set up on the bridge");
+    const api = deps.square?.api ?? squareApi(cfg);
+    refresher = squareRefresher(api);
+    send = (token) => api.pushOrder(token, loc, posOrder, pfdOrderId);
+  } else if (conn.kind === "clover") {
+    const cfg = deps.clover && deps.clover.cfg !== undefined ? deps.clover.cfg : cloverConfig();
+    if (!cfg) throw new PosHttpError(503, "Clover is not set up on the bridge");
+    const api = deps.clover?.api ?? cloverApi(cfg);
+    refresher = cloverRefresher(api);
+    send = (token) => api.pushOrder(token, loc, posOrder, pfdOrderId);
+  } else throw new PosHttpError(400, `${conn.kind} is not built yet`);
+
+  let token = await liveToken(admin, conn, refresher);
+  try {
+    return await send(token);
+  } catch (err) {
+    if (err instanceof PosHttpError && err.status === 401) {
+      token = await liveToken(admin, conn, refresher, true);
+      return await send(token);
+    }
+    throw err;
+  }
+}
+
+async function markReauth(admin: SupabaseClient, id: string, label: string, why: string) {
   await admin
     .from("pos_connections")
-    .update({ status: "reauth_required", last_error: redact(`Reconnect Square: ${why}`).slice(0, 500), updated_at: new Date().toISOString() })
+    .update({ status: "reauth_required", last_error: redact(`Reconnect ${label}: ${why}`).slice(0, 500), updated_at: new Date().toISOString() })
     .eq("id", id);
 }
 
@@ -123,10 +196,13 @@ export interface WorkerSummary {
  * The push worker (/api/pos/push-worker, every minute). Claims due rows by
  * flipping pending -> sending, so overlapping runs never send one twice.
  */
-export async function runPosWorker(admin: SupabaseClient, opts: { limit?: number; now?: Date; cfg?: SquareConfig | null; api?: SquareApi } = {}): Promise<WorkerSummary> {
+export async function runPosWorker(
+  admin: SupabaseClient,
+  opts: { limit?: number; now?: Date; cfg?: SquareConfig | null; api?: SquareApi; clover?: { cfg: CloverConfig | null; api?: CloverApi } } = {}
+): Promise<WorkerSummary> {
   const now = opts.now ?? new Date();
   const summary: WorkerSummary = { claimed: 0, sent: 0, retry: 0, failed: 0, skipped: 0 };
-  const cfg = opts.cfg === undefined ? squareConfig() : opts.cfg;
+  const deps = { square: { cfg: opts.cfg === undefined ? squareConfig() : opts.cfg, api: opts.api }, clover: opts.clover };
   const { data: due } = await admin
     .from("pos_pushes")
     .select("id, order_id, connection_id, attempts")
@@ -160,21 +236,8 @@ export async function runPosWorker(admin: SupabaseClient, opts: { limit?: number
         await finish({ state: "failed", error: `not sent: ${order ? pick.reason : "order missing"}` });
         continue;
       }
-      if (conn.kind !== "square") throw new PosHttpError(400, `${conn.kind} is not built yet`);
-      if (!cfg) throw new PosHttpError(503, "Square is not set up on the bridge");
-      if (!conn.location_id) throw new PosHttpError(400, "no Square location chosen");
-      const api = opts.api ?? squareApi(cfg);
-      let token = await liveSquareToken(admin, conn, api);
       const posOrder = toPosOrder(order, now);
-      let result;
-      try {
-        result = await api.pushOrder(token, conn.location_id, posOrder, order.id);
-      } catch (err) {
-        if (err instanceof PosHttpError && err.status === 401) {
-          token = await liveSquareToken(admin, conn, api, true);
-          result = await api.pushOrder(token, conn.location_id, posOrder, order.id);
-        } else throw err;
-      }
+      const result = await pushToPos(admin, conn, posOrder, order.id, deps);
       await finish({
         state: "sent",
         pos_order_id: result.posOrderId,

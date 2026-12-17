@@ -3,8 +3,9 @@ import { NextRequest, NextResponse } from "next/server";
 import { authorizeCrmWrite } from "@/lib/crm-auth";
 import { findRestaurantByRef } from "@/lib/restaurant-ref";
 import { supabaseAdmin } from "@/lib/supabase-server";
-import { liveSquareToken, publicStatus, readConnection } from "@/lib/pos/connections";
-import { squareConnectUrl, squareRedirectUri } from "@/lib/pos/connect";
+import { publicStatus, pushToPos, readConnection } from "@/lib/pos/connections";
+import { cloverConnectUrl, cloverRedirectUri, squareConnectUrl, squareRedirectUri } from "@/lib/pos/connect";
+import { cloverConfig } from "@/lib/pos/clover";
 import { decryptPosToken, posKeyMaterial } from "@/lib/pos/token-crypto";
 import { PosHttpError, squareApi, squareConfig } from "@/lib/pos/square";
 import { redact } from "@/lib/pos/order";
@@ -17,9 +18,9 @@ const cleanActor = (v: unknown): string | null => (typeof v === "string" && v.tr
 /**
  * GET /api/crm/restaurants/:id/pos   (either id)
  *   -> { connected, status, kind, environment, location_name, last_push_at, last_error, ...,
- *        recent: [{ order_id, state, attempts, error, sent_at, total_cents }] , square_ready }
+ *        recent: [{ order_id, state, attempts, error, sent_at, total_cents }] , square_ready, clover_ready }
  *
- * W1/W2. Never returns a token.
+ * W1/W2/W3. Never returns a token.
  */
 export async function GET(req: NextRequest, { params }: { params: { id: string } }) {
   const denied = authorizeCrmWrite(req);
@@ -38,15 +39,16 @@ export async function GET(req: NextRequest, { params }: { params: { id: string }
       .limit(10);
     recent = data ?? [];
   }
-  return NextResponse.json({ ...publicStatus(conn), recent, square_ready: !!squareConfig() && !!posKeyMaterial() });
+  return NextResponse.json({ ...publicStatus(conn), recent, square_ready: !!squareConfig() && !!posKeyMaterial(), clover_ready: !!cloverConfig() && !!posKeyMaterial() });
 }
 
 /**
  * POST /api/crm/restaurants/:id/pos   (either id)
- *   { action: "connect", kind: "square", actor? }     -> { authorizeUrl, redirectUri }   (state signed, 10 min)
+ *   { action: "connect", kind: "square"|"clover", actor? } -> { authorizeUrl, redirectUri, environment }   (state signed, 10 min)
  *   { action: "test", actor? }                         -> { ok, pos_order_id }  a $1.00 "PFD TEST - DO NOT MAKE", paid by PFD
  *   { action: "set_skip_zuppler", value: boolean }     -> { ok }
- *   { action: "disconnect", actor? }                   -> { ok }  tokens revoked at Square (best effort) and deleted
+ *   { action: "disconnect", actor? }                   -> { ok }  tokens deleted (Square: revoked first, best effort;
+ *                                                         Clover has no revoke: the owner uninstalls the app in Clover)
  */
 export async function POST(req: NextRequest, { params }: { params: { id: string } }) {
   const denied = authorizeCrmWrite(req);
@@ -59,7 +61,12 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
   const actor = cleanActor(body?.actor);
 
   if (body?.action === "connect") {
-    if (body.kind !== "square") return NextResponse.json({ error: "only Square is built so far", code: "kind_not_supported" }, { status: 400 });
+    if (body.kind === "clover") {
+      const cc = cloverConfig();
+      if (!cc) return NextResponse.json({ error: "Clover app keys are not set on the bridge", code: "clover_not_configured" }, { status: 503 });
+      return NextResponse.json({ authorizeUrl: cloverConnectUrl(cc, r.id, actor), redirectUri: cloverRedirectUri(), environment: cc.environment });
+    }
+    if (body.kind !== "square") return NextResponse.json({ error: "kind must be square or clover", code: "kind_not_supported" }, { status: 400 });
     const cfg = squareConfig();
     if (!cfg) return NextResponse.json({ error: "Square app keys are not set on the bridge", code: "square_not_configured" }, { status: 503 });
     return NextResponse.json({ authorizeUrl: squareConnectUrl(cfg, r.id, actor), redirectUri: squareRedirectUri(), environment: cfg.environment });
@@ -83,15 +90,11 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
   }
 
   if (body?.action === "test") {
-    const cfg = squareConfig();
-    if (!cfg) return NextResponse.json({ error: "Square app keys are not set on the bridge" }, { status: 503 });
     if (conn.status !== "connected" || !conn.location_id) return NextResponse.json({ error: `POS is ${conn.status}`, code: "not_ready" }, { status: 409 });
     try {
-      const api = squareApi(cfg);
-      const token = await liveSquareToken(admin, conn, api);
-      const out = await api.pushOrder(
-        token,
-        conn.location_id,
+      const out = await pushToPos(
+        admin,
+        conn,
         {
           reference: "TEST",
           lines: [{ name: "PFD TEST - DO NOT MAKE", quantity: 1, unitCents: 100, modifiers: [] }],

@@ -7,6 +7,7 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { encryptPosToken, signState } from "./token-crypto";
 import { squareApi, squareAuthorizeUrl, type SquareConfig, type SquareLocation } from "./square";
+import { cloverApi, cloverAuthorizeUrl, type CloverConfig } from "./clover";
 
 export function bridgeBase(env: NodeJS.ProcessEnv = process.env): string {
   return (env.POS_REDIRECT_BASE || "https://pfd-order-monitor.vercel.app").replace(/\/+$/, "");
@@ -18,6 +19,56 @@ export function squareRedirectUri(env: NodeJS.ProcessEnv = process.env): string 
 
 export function squareConnectUrl(cfg: SquareConfig, restaurantId: string, actor: string | null): string {
   return squareAuthorizeUrl(cfg, signState({ restaurantId, kind: "square", actor }), squareRedirectUri());
+}
+
+export function cloverRedirectUri(env: NodeJS.ProcessEnv = process.env): string {
+  return `${bridgeBase(env)}/api/pos/clover/callback`;
+}
+
+export function cloverConnectUrl(cfg: CloverConfig, restaurantId: string, actor: string | null): string {
+  return cloverAuthorizeUrl(cfg, signState({ restaurantId, kind: "clover", actor }), cloverRedirectUri());
+}
+
+/**
+ * Clover code -> tokens -> stored connection (W3). A Clover merchant is one
+ * location, so the merchant id is the location and the connection is ready at
+ * once. The "Premium Food Delivery" tender is set up here so the first real
+ * order does not wait on it (a failure is retried on the first push).
+ */
+export async function completeCloverConnect(
+  admin: SupabaseClient,
+  cfg: CloverConfig,
+  args: { code: string; merchantId: string; restaurantId: string; actor: string | null },
+  api = cloverApi(cfg)
+): Promise<{ ok: boolean; message: string }> {
+  const t = await api.exchangeCode(args.code);
+  const name = await api.merchantName(t.accessToken, args.merchantId).catch(() => args.merchantId);
+  const tenderNote = await api
+    .ensureTender(t.accessToken, args.merchantId)
+    .then(() => null)
+    .catch((err: unknown) => `tender not set up yet: ${err instanceof Error ? err.message : String(err)}`.slice(0, 300));
+  const now = new Date().toISOString();
+  const { error } = await admin.from("pos_connections").upsert(
+    {
+      restaurant_id: args.restaurantId,
+      kind: "clover",
+      merchant_id: args.merchantId,
+      access_token_enc: encryptPosToken(t.accessToken),
+      refresh_token_enc: t.refreshToken ? encryptPosToken(t.refreshToken) : null,
+      expires_at: t.expiresAt,
+      environment: cfg.environment,
+      location_id: args.merchantId,
+      location_name: name,
+      status: "connected",
+      connected_by: args.actor,
+      connected_at: now,
+      last_error: tenderNote,
+      updated_at: now,
+    },
+    { onConflict: "restaurant_id" }
+  );
+  if (error) return { ok: false, message: `Could not save the Clover connection: ${error.message}` };
+  return { ok: true, message: `Connected to Clover: ${name}. New PFD orders will show in Clover's Orders and print on its order printer.` };
 }
 
 export interface CallbackOutcome {

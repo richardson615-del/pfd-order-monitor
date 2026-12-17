@@ -2401,6 +2401,32 @@ username, the PFD Partner owner's name when the app sends `author`, the CRM's `a
 that does not change the number writes no row. A failed log write is logged on the server and
 does not undo the change.
 
+## POS: PFD orders into the restaurant's Square (W1/W2, migration 082, 2026-12-17)
+
+Brief: prs-crm `docs/briefs/2026-09-25-pos-square-clover.md`. Additive: the printer and the tablet are unchanged; `orderDestinations()` does not know about the POS.
+
+Every order the bridge ingests is queued for the restaurant's POS when it has a `connected` connection (Zuppler orders only when `skip_zuppler_orders` is false, since Zuppler can inject its own). `/api/pos/push-worker` (cron, every minute) sends it: Square `CreateOrder` with ad-hoc lines and a PICKUP fulfillment (delivery orders too: a PFD driver picks up, and Square never shows API-created DELIVERY orders in Order Manager), then one `EXTERNAL` payment ("Premium Food Delivery") for Square's own total, so the order is fully paid and reaches Order Manager and the kitchen printer. The PFD order id is the idempotency key. Network/429/5xx retry 1, 2, 4, 8 min (five tries); other 4xx fail once. A refused token sets `reauth_required`.
+
+Bridge env: `POS_TOKEN_KEY` (32+ chars; encrypts tokens and signs the OAuth state), `SQUARE_APPLICATION_ID`, `SQUARE_APPLICATION_SECRET`, `SQUARE_ENVIRONMENT` (`sandbox` | `production`), optional `POS_REDIRECT_BASE`. The Square app's OAuth redirect URL must be `https://pfd-order-monitor.vercel.app/api/pos/square/callback`.
+
+`GET /api/crm/restaurants/:id/pos` (either id, CRM write key) ->
+```json
+{ "connected": true, "status": "connected", "kind": "square", "environment": "production",
+  "merchant_id": "...", "location_id": "...", "location_name": "Willie Mae's",
+  "skip_zuppler_orders": true, "connected_by": "matt", "connected_at": "...", "last_push_at": "...", "last_error": null,
+  "recent": [{ "order_id": "...", "state": "sent", "attempts": 1, "error": null, "sent_at": "...", "total_cents": 3706, "warnings": null, "created_at": "..." }],
+  "square_ready": true }
+```
+`status`: `not_connected` | `needs_location` | `connected` | `reauth_required` | `disabled`. Never a token.
+
+`POST /api/crm/restaurants/:id/pos`:
+- `{ "action": "connect", "kind": "square", "actor": "matt" }` -> `{ "authorizeUrl", "redirectUri", "environment" }`. Open `authorizeUrl` for the owner; the signed state lasts ten minutes. Square returns them to `/api/pos/square/callback`, which saves the connection and picks the location (a picker page when there are several).
+- `{ "action": "test", "actor"? }` -> `{ "ok", "pos_order_id", "total_cents" }`: a $1.00 "PFD TEST - DO NOT MAKE" paid by PFD as an external payment (no money moves).
+- `{ "action": "set_skip_zuppler", "value": false }` -> `{ "ok" }`
+- `{ "action": "disconnect" }` -> `{ "ok" }` (revoked at Square, best effort, and deleted).
+
+Errors: 404 `restaurant_not_found` / `not_connected`; 503 `pos_not_configured` / `square_not_configured`; 409 `not_ready`.
+
 ## Standing rules
 
 - **Two ids, and `restaurant_id` in CRM calls is the CRM account id; the

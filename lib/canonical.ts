@@ -2,6 +2,7 @@ import { advanceHoldDecision, advanceHoldMinutes, type AdvanceHoldDecision } fro
 import { displayOrderNo } from "./order-label";
 import { supabaseAdmin } from "./supabase-server";
 import { notifyRestaurant, type PushResult } from "./push";
+import { enqueuePosPush } from "./pos/connections";
 import { pushToRestaurantApps } from "./partner-push";
 import { resolveFooter } from "./footer-engine";
 import { emailSkipReason } from "./email-routing";
@@ -518,6 +519,14 @@ export async function ingestOrder(
         devices.map((d) => ({ order_id: inserted.id, device_id: d.id, queued_by: "ingest" }))
       );
     }
+  });
+
+  // W1 (082): the restaurant's own POS (Square first). Queues only - the
+  // worker at /api/pos/push-worker sends. Runs for held orders too: Square gets
+  // them as scheduled pickups at the due time. Additive; orderDestinations()
+  // and the paper/tablet steps are unchanged.
+  await attempt("pos queue", inserted.id, async () => {
+    await enqueuePosPush(admin, { id: inserted.id, restaurant_id: input.restaurantId, source: input.source });
   });
 
   // A held order's tablet and app alert goes out when it is released

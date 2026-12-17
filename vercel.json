@@ -22,6 +22,10 @@
     {
       "path": "/api/zuppler/push-worker",
       "schedule": "* * * * *"
+    },
+    {
+      "path": "/api/pos/push-worker",
+      "schedule": "* * * * *"
     }
   ]
 }

@@ -2427,6 +2427,12 @@ Bridge env: `POS_TOKEN_KEY` (32+ chars; encrypts tokens and signs the OAuth stat
 
 Errors: 404 `restaurant_not_found` / `not_connected`; 503 `pos_not_configured` / `square_not_configured`; 409 `not_ready`.
 
+### Clover (W3, 2026-12-17, no migration)
+
+Same table, same endpoints, `kind: "clover"`. Connect: `{ "action": "connect", "kind": "clover", "actor"? }` -> `{ "authorizeUrl", "redirectUri", "environment" }`; Clover returns the owner to `/api/pos/clover/callback?code&merchant_id&client_id&state`. A Clover merchant is one location, so `location_id` = `merchant_id`, `location_name` = the merchant's name, and the connection is `connected` at once (no picker). GET adds `"clover_ready": true` beside `square_ready`. `test` and the worker send: atomic order (ad-hoc lines; quantities up to 20 repeat the line, bigger ones go as one "Nx" line; tax as a "Tax (collected by PFD)" line), then a payment record for Clover's own total against the merchant's "Premium Food Delivery" external tender (made once if missing), then `print_event` on the default order printer (a failed print is a warning, not a failure). `fee_cents` is 0. Clover has no create idempotency key, so a retry after a lost response can duplicate an order. `disconnect` deletes the tokens only: Clover has no revoke, the owner uninstalls the app in Clover.
+
+Bridge env: `CLOVER_APP_ID`, `CLOVER_APP_SECRET`, `CLOVER_ENVIRONMENT` (`sandbox` | `production`, default production). The Clover app's Site URL must allow `https://pfd-order-monitor.vercel.app/api/pos/clover/callback`; permissions: Merchant read+write (tenders), Orders read+write, Payments write. Errors add 503 `clover_not_configured`. Facts cited in `docs/reference/clover-orders.md`.
+
 ## Standing rules
 
 - **Two ids, and `restaurant_id` in CRM calls is the CRM account id; the

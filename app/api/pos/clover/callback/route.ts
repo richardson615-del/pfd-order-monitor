@@ -21,8 +21,14 @@ const clean = (s: string) => redact(s).replace(/[<>&"]/g, "");
 export async function GET(req: NextRequest) {
   const q = req.nextUrl.searchParams;
   const state = verifyState(q.get("state"));
-  if (!state || state.kind !== "clover")
+  if (!state || state.kind !== "clover") {
+    // Clover's first install (App Market "Connect") lands here with merchant_id and
+    // client_id but no code and no state. The app is installed; one more Connect
+    // from the CRM then comes back with both (seen 2026-12-17 on the sandbox).
+    if (q.get("merchant_id") && !q.get("code"))
+      return html(resultPage("PFD Orders is installed", "<p>The PFD Orders app is now installed on this Clover account. One more step: go back to the PFD CRM and press <strong>Connect Clover</strong> again to finish.</p>", true));
     return html(resultPage("Start from the CRM", "<p>This Clover link has expired or did not come from the PFD CRM. Ask your PFD contact to send a new Connect Clover link.</p>", false), 400);
+  }
   const cfg = cloverConfig();
   if (!cfg) return html(resultPage("Clover is not set up", "<p>The bridge has no Clover app keys yet.</p>", false), 503);
   const code = q.get("code");

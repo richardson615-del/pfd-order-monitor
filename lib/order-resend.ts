@@ -88,8 +88,11 @@ async function resendToPrinters(order: Record<string, any>, by: ReturnType<typeo
 }
 
 async function resendByEmail(order: Record<string, any>, r: Record<string, any>, by: string, mode: ResendMode): Promise<ResendChannelResult> {
-  // 057: Resend follows ingest's rule - a Zuppler order is not emailed to a CRM-orders-only PC.
-  const skip = emailSkipReason(r, order);
+  // 057: an UPDATE follows ingest's rule - a Zuppler order is not emailed to a CRM-orders-only PC.
+  // RS1 (2026-12-18, dispatch: "it needs to repush the order to the email AND the tablet whenever resending"):
+  // a manual RESEND always emails. Resend is pressed because the kitchen didn't get it, so the PC inbox gets
+  // it marked RESENT even when the restaurant normally takes Zuppler's own email (The Depot and the rest).
+  const skip = mode.kind === "update" ? emailSkipReason(r, order) : null;
   if (skip) return { channel: "email", ok: true, skipped: true, detail: EMAIL_SKIP_TEXT[skip] };
   const admin = supabaseAdmin();
   const to = (r.ticket_email_to ?? "").trim();

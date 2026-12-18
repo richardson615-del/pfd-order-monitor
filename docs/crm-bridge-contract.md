@@ -1178,7 +1178,8 @@ be made:
 - email: the ticket to `ticket_email_to` with that banner and subject
   `PFD ORDER #1183 [RESENT] - …`; the order's email job gets `sent_at`
   (created when there was none), so the orders feed's `email.state` reads
-  `sent`; a failed resend never overwrites an earlier success;
+  `sent`; a failed resend never overwrites an earlier success. Sent even
+  when `email_crm_orders_only` would skip a Zuppler order (RS1, 2026-12-18);
 - tablet: the new-order push titled `Resent Order #1183`, recorded on the
   app job like `resend_app`.
 
@@ -1921,9 +1922,12 @@ and `print_method: "email"`, the PC-inbox ticket goes only for CRM orders
 (`source: "phone"`, P- numbers; test orders too). A Zuppler order (`zuppler`,
 or the older `email` ingest) skips the destination: no email job is written,
 the orders feed's `email` is `{ state: "skipped", job_id: null, reason:
-"Skipped — restaurant receives Zuppler email directly" }`, Resend returns that
-channel as `{ ok: true, skipped: true, detail }`, and no cancellation email
-goes either. Any other source skips with reason "Skipped — this restaurant's
+"Skipped — restaurant receives Zuppler email directly" }`, an order update
+returns that channel as `{ ok: true, skipped: true, detail }`, and no
+cancellation email goes either. **A manual `resend` always emails** (RS1,
+2026-12-18: dispatch asked that a resend reach the email AND the tablet): the
+order is resent to the PC inbox marked RESENT whatever its source, and the
+order's email job then reads `sent`. Any other source skips with reason "Skipped — this restaurant's
 PC email is for CRM orders only". `false` = the behaviour before 057. The rule
 is `emailSkipReason` in `lib/email-routing.ts`. Roster rows carry
 `email_crm_orders_only` (never null).

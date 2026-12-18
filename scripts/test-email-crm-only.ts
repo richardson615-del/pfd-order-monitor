@@ -4,7 +4,8 @@
  * With restaurants.email_crm_orders_only on, the PC-inbox ticket email goes
  * only for CRM (phone / P-) orders; a Zuppler order skips it, and the CRM's
  * "Where it went" says "Skipped — restaurant receives Zuppler email
- * directly". Off = exactly the old behaviour. Resend follows the same rule.
+ * directly". Off = exactly the old behaviour. An order update follows the
+ * same rule; a manual Resend always emails (RS1, 2026-12-18).
  */
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -76,12 +77,20 @@ test("ingest checks the rule before writing an email job, so a skipped order lea
   assert.match(ingest, /return;/);
   assert.match(c, /ticket_email_to, email_crm_orders_only/);
 });
-test("Resend follows the same rule: a skipped order reports skipped (ok, nothing sent), never a failure", () => {
+test("an UPDATE follows the same rule: a skipped order reports skipped (ok, nothing sent), never a failure", () => {
   const r = src("lib/order-resend.ts");
   const fn = r.slice(r.indexOf("async function resendByEmail"), r.indexOf("const admin = supabaseAdmin();", r.indexOf("async function resendByEmail")));
-  assert.match(fn, /const skip = emailSkipReason\(r, order\)/);
+  assert.match(fn, /const skip = mode\.kind === "update" \? emailSkipReason\(r, order\) : null/);
   assert.match(fn, /ok: true, skipped: true, detail: EMAIL_SKIP_TEXT\[skip\]/);
   assert.match(r, /email_crm_orders_only/);
+});
+test("RS1: a manual RESEND always emails, even a Zuppler order at a CRM-orders-only PC (email AND tablet)", () => {
+  const r = src("lib/order-resend.ts");
+  const fn = r.slice(r.indexOf("async function resendByEmail"), r.indexOf("const admin = supabaseAdmin();", r.indexOf("async function resendByEmail")));
+  assert.doesNotMatch(fn, /const skip = emailSkipReason\(r, order\);/, "the skip must not apply to a plain resend");
+  const fanout = r.slice(r.indexOf("for (const d of destinations)"), r.indexOf("return { destinations, channels }"));
+  assert.match(fanout, /resendByEmail/);
+  assert.match(fanout, /resendToTablet/);
 });
 test("an order whose ticket was skipped gets no cancellation email either", () => {
   const c = src("lib/canonical.ts");

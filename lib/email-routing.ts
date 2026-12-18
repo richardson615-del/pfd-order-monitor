@@ -8,9 +8,10 @@
  * (source 'phone', P- numbers) - and every other order skips this
  * destination. Off = exactly the behaviour before.
  *
- * Pure: ingest (lib/canonical.ts), Resend (lib/order-resend.ts), the
+ * Pure: ingest (lib/canonical.ts), an order UPDATE (lib/order-resend.ts), the
  * cancellation email and the CRM orders feed (lib/crm-orders.ts) all ask
- * this one function, so they cannot disagree.
+ * this one function, so they cannot disagree. A manual Resend does NOT ask
+ * it (RS1, 2026-12-18): Resend always emails, because the kitchen missed it.
  */
 
 export type EmailSkipReason = "zuppler" | "not_crm_order";

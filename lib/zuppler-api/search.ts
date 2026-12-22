@@ -21,6 +21,8 @@ import {
   fetchWithTimeout,
   isRetryable,
   MAX_TRIES,
+  parseRetryAfter,
+  rateLimitHeaders,
   redact,
   sleep as realSleep,
   ZupplerHttpError,
@@ -62,6 +64,7 @@ export interface SearchDeps {
   auth: ZupplerAuth;
   sleep?: (ms: number) => Promise<void>;
   random?: () => number;
+  now?: () => number;
 }
 
 export interface SearchResult {
@@ -149,6 +152,7 @@ export function parsePage(json: unknown): ZupplerSearchHit[] {
 async function postPage(deps: SearchDeps, body: unknown, counter: { calls: number }): Promise<unknown> {
   const sleep = deps.sleep ?? realSleep;
   let lastStatus: number | null = null;
+  let retryAfterMs: number | null = null;
   let lastWhy = "";
   for (let attempt = 1; attempt <= MAX_TRIES; attempt++) {
     try {
@@ -170,7 +174,12 @@ async function postPage(deps: SearchDeps, body: unknown, counter: { calls: numbe
       lastStatus = res.status;
       lastWhy = `search answered ${res.status}`;
       // ZP2: a 429 is Zuppler asking us to slow down - retrying at once only
-      // spends more of the same limit. Fail the page; the next run tries again.
+      // spends more of the same limit. Fail the page; ZP3: the poller waits at
+      // least as long as Retry-After asks (lib/zuppler-cooldown.ts).
+      if (res.status === 429) {
+        retryAfterMs = parseRetryAfter(res.headers.get("retry-after"), (deps.now ?? Date.now)());
+        console.warn("zuppler search: rate limited", JSON.stringify(rateLimitHeaders(res.headers)));
+      }
       if (res.status === 429 || !isRetryable(res.status)) break;
     } catch (err) {
       if (!(err instanceof ZupplerHttpError)) throw err; // auth / shape: final
@@ -180,7 +189,7 @@ async function postPage(deps: SearchDeps, body: unknown, counter: { calls: numbe
     }
     if (attempt < MAX_TRIES) await sleep(backoffMs(attempt, deps.random));
   }
-  throw new ZupplerHttpError(redact(lastWhy), lastStatus);
+  throw new ZupplerHttpError(redact(lastWhy), lastStatus, retryAfterMs);
 }
 
 /**

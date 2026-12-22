@@ -82,9 +82,9 @@ t("push silent: warning keyed per restaurant (ZA8's name replaces zuppler_channe
 
 t("/api/health block: mode, configured, last success, lag and token expiry as numbers, ZQ1 quiet flag", () => {
   const b = zupplerApiHealthBlock(healthy({ lastSuccessAt: ago(1), tokenExpiresAt: new Date(NOW.getTime() + 3600_000).toISOString() }), NOW)!;
-  assert.deepEqual(b, { mode: "live", configured: true, last_success_at: ago(1), lag_seconds: 60, token_expires_in_s: 3600, quiet: false, last_failure_at: null, last_failure_error: null });
+  assert.deepEqual(b, { mode: "live", configured: true, last_success_at: ago(1), lag_seconds: 60, token_expires_in_s: 3600, quiet: false, last_failure_at: null, last_failure_error: null, search_state: null, search_blocked_until: null, search_429_streak: null, late_orders_waiting: 0 });
   assert.equal(zupplerApiHealthBlock(null, NOW), null);
-  assert.deepEqual(Object.keys(b).sort(), ["configured", "lag_seconds", "last_failure_at", "last_failure_error", "last_success_at", "mode", "quiet", "token_expires_in_s"]);
+  assert.deepEqual(Object.keys(b).sort(), ["configured", "lag_seconds", "last_failure_at", "last_failure_error", "last_success_at", "late_orders_waiting", "mode", "quiet", "search_429_streak", "search_blocked_until", "search_state", "token_expires_in_s"]);
 });
 
 t("ZP: /api/health block carries the latest failed sweep's redacted reason, capped at 200 chars", () => {
@@ -95,6 +95,37 @@ t("ZP: /api/health block carries the latest failed sweep's redacted reason, capp
   assert.equal(long.last_failure_error!.length, 200);
   const c = src("docs/crm-bridge-contract.md");
   assert.ok(c.includes("last_failure_error"), "contract documents last_failure_error");
+});
+
+t("ZP3: cooling down reads 'cooling down until X' in the health block and the stale issue, which still fires", () => {
+  const until = new Date(NOW.getTime() + 20 * 60_000).toISOString();
+  const z = healthy({ lastSuccessAt: ago(30), lastFailure: { at: ago(10), error: "http 429: search answered 429" }, cooldown: { blockedUntil: until, streak: 3 } });
+  const b = zupplerApiHealthBlock(z, NOW)!;
+  assert.equal(b.search_state, `cooling down until ${until}`);
+  assert.equal(b.search_blocked_until, until);
+  assert.equal(b.search_429_streak, 3);
+  const stale = zupplerApiIssues(z, NOW).find((i) => i.key === "zuppler_poll_stale")!;
+  assert.equal(stale.severity, "critical");
+  assert.ok(stale.detail.includes(`search cooling down until ${until} (3 rate-limited run(s) in a row)`), stale.detail);
+  // The block is over (or never was): "ok", and nothing about cooling down.
+  const over = healthy({ lastSuccessAt: ago(30), cooldown: { blockedUntil: ago(1), streak: 3 } });
+  assert.equal(zupplerApiHealthBlock(over, NOW)!.search_state, "ok");
+  assert.equal(zupplerApiHealthBlock(over, NOW)!.search_blocked_until, null);
+  assert.ok(!zupplerApiIssues(over, NOW).find((i) => i.key === "zuppler_poll_stale")!.detail.includes("cooling down"));
+});
+
+t("ZP3: a late order still worth making is one critical issue on the CRM's order key; older ones share one warning; any mode", () => {
+  const o = (id: string, due: string | null, placed = ago(200)) => ({ id, order_number: id.toUpperCase(), restaurant_id: "r1", restaurant_name: "Depot", placed_at: placed, due_time: due });
+  const lateOrders = [o("a1", ago(-20)), o("a2", ago(60)), o("a3", ago(121)), o("a4", null), o("a5", null, ago(100))];
+  for (const mode of ["live", "off"] as const) {
+    const issues = zupplerApiIssues(healthy({ mode, lateOrders }), NOW);
+    assert.deepEqual(issues.map((i) => `${i.severity} ${i.key}`), ["critical order_unaccepted:a1", "critical order_unaccepted:a2", "critical order_unaccepted:a5", "warning zuppler_late_orders"]);
+    assert.ok(issues[0].title.includes("NOT sent to the kitchen: #A1 at Depot") && issues[0].restaurant_id === "r1");
+    assert.ok(issues[3].title.startsWith("2 late") && issues[3].detail.includes("#A3 at Depot, #A4 at Depot"));
+  }
+  const many = zupplerApiIssues(healthy({ lateOrders: Array.from({ length: 25 }, (_, i) => o(`x${i}`, ago(5))) }), NOW);
+  assert.equal(many.filter((i) => i.severity === "critical").length, 10);
+  assert.ok(many.at(-1)!.title.startsWith("15 late") && many.at(-1)!.detail.includes("and 5 more"));
 });
 
 t("evaluateHealth carries the ZA4 issues (so monitor_alerts and the CRM issues feed get them)", () => {
@@ -116,7 +147,7 @@ t("wiring: snapshot collects it, /api/health shows it outside the 503 checks, co
   assert.ok(route.includes("body.zuppler_api = zupplerApiHealthBlock("));
   assert.ok(!/checks = \{[^}]*zuppler_api:/.test(route), "not a 503 check");
   const c = src("docs/crm-bridge-contract.md");
-  for (const k of ["zuppler_api_auth_failing", "zuppler_poll_stale", "order_missed_by_api:<uuid>", "zuppler_push_silent:<restaurant id>", "zuppler_search_shape_changed", "`zuppler_api`"]) {
+  for (const k of ["zuppler_api_auth_failing", "zuppler_poll_stale", "order_missed_by_api:<uuid>", "zuppler_push_silent:<restaurant id>", "zuppler_search_shape_changed", "`zuppler_api`", "zuppler_late_orders", "search_state", "zuppler_late_order_minutes", "held_for_review"]) {
     assert.ok(c.includes(k), `contract mentions ${k}`);
   }
 });

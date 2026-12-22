@@ -83,4 +83,5 @@ export const EXPECTED_MIGRATIONS: readonly string[] = [
   "080_zds_inbound_requests.sql",
   "081_zuppler_update_emails.sql",
   "082_pos_connections.sql",
+  "083_zuppler_search_cooldown.sql",
 ];

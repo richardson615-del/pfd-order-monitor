@@ -3,6 +3,7 @@
  * Reads only what the poller needs; never selects customer columns.
  */
 import { supabaseAdmin } from "./supabase-server";
+import { LATE_ORDER_SETTING, parseLateOrderMinutes } from "./late-order";
 import { HOT_AHEAD_MS, HOT_CANDIDATES_MAX, HOT_OVERDUE_MS, LATE_BACK_MS, LATE_PLACED_FROM_MS, parseMode, type ExistingOrder, type HotOrder, type LateOrder, type PollMode, type PollRunRecord, type PollStore, type SeenRow } from "./zuppler-poll";
 
 const CHUNK = 200;
@@ -37,8 +38,27 @@ export function supabasePollStore(admin: any = supabaseAdmin()): PollStore {
     },
 
     async getState() {
-      const { data } = await state().select("live_high_water, last_reconcile_at").eq("id", 1).maybeSingle();
-      return { liveHighWater: ms(data?.live_high_water), lastReconcileAt: ms(data?.last_reconcile_at) };
+      const full = await state().select("live_high_water, last_reconcile_at, search_blocked_until, search_429_streak, search_recovered_at").eq("id", 1).maybeSingle();
+      // ZP3: before migration 083 the cooldown columns aren't there. The windows must still be read.
+      const { data } = full.error ? await state().select("live_high_water, last_reconcile_at").eq("id", 1).maybeSingle() : full;
+      return {
+        liveHighWater: ms(data?.live_high_water),
+        lastReconcileAt: ms(data?.last_reconcile_at),
+        cooldown: full.error || !full.data ? null : { blockedUntil: ms(full.data.search_blocked_until), streak: Number(full.data.search_429_streak ?? 0), recoveredAt: ms(full.data.search_recovered_at) },
+      };
+    },
+
+    async setCooldown(c) {
+      const at = (t: number | null) => (t == null ? null : iso(t));
+      const { error } = await state()
+        .update({ search_blocked_until: at(c.blockedUntil), search_429_streak: c.streak, search_recovered_at: at(c.recoveredAt), updated_at: new Date().toISOString() })
+        .eq("id", 1);
+      if (error) throw new Error(`cooldown write failed: ${error.message}`);
+    },
+
+    async lateOrderMinutes() {
+      const { data } = await admin.from("bridge_settings").select("value").eq("key", LATE_ORDER_SETTING).maybeSingle();
+      return parseLateOrderMinutes(data?.value);
     },
 
     async setHighWater(t) {

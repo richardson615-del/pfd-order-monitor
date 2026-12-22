@@ -8,6 +8,7 @@ import { resolveFooter } from "./footer-engine";
 import { emailSkipReason } from "./email-routing";
 import { keepCrmCustomerEdits } from "./customer-update";
 import type { DetectedVia } from "./order-revisions";
+import { REVIEW_HOLD_UNTIL, isLateFirstSeen, type LateGuard } from "./late-order";
 
 /**
  * The canonical order: the single contract every ingestion source must
@@ -114,6 +115,8 @@ export interface CanonicalOrderInput {
   changeReason?: string | null;
   /** ZS4: who caused a revision this copy records; 'crm' after a CRM write-back. Default 'zuppler'. */
   revisionSource?: "zuppler" | "crm" | null;
+  /** ZP3: the API poller only - a new order found long after it was placed is stored but not sent (lib/late-order.ts). */
+  lateGuard?: LateGuard | null;
 }
 
 /** One structured cart line (orders.line_items, migration 044). Stored snake_case. */
@@ -143,6 +146,8 @@ export interface IngestResult {
   status: "created" | "duplicate" | "updated" | "error";
   orderId?: string;
   error?: string;
+  /** ZP3: created, but nothing was sent; a person decides. */
+  heldForReview?: boolean;
 }
 
 /** Fields an upstream source may legitimately revise after an order exists. */
@@ -381,6 +386,17 @@ export async function ingestOrder(
     console.error("advance hold: decision failed, sending now -", err instanceof Error ? err.message : err);
   }
 
+  // ZP3: found by the poller long after it was placed. Decided before the insert, like the hold, so the row
+  // reaches the tablet already hidden. An error deciding sends it.
+  let late = false;
+  try {
+    late =
+      !!input.lateGuard &&
+      isLateFirstSeen({ guard: input.lateGuard, now: Date.now(), placedAt: input.receivedAt, dueTime: input.dueTime, customerTotal: input.customerTotal ?? null, windowMinutes: advanceHoldMinutes() });
+  } catch (err) {
+    console.error("late order: decision failed, sending now -", err instanceof Error ? err.message : err);
+  }
+
   const { data: inserted, error: insertError } = await admin
     .from("orders")
     .insert({
@@ -426,6 +442,7 @@ export async function ingestOrder(
       ...(input.placedAtSource ? { placed_at_source: input.placedAtSource } : {}),
       status: "new",
       kitchen_hold_until: hold.hold ? hold.releaseAt : null,
+      ...(late ? { kitchen_hold_until: REVIEW_HOLD_UNTIL } : {}),
     })
     .select()
     .single();
@@ -465,6 +482,12 @@ export async function ingestOrder(
           .eq("id", inserted.id);
       }
     });
+  }
+
+  // ZP3: stored and flagged (lib/zuppler-health.ts), sent nowhere: no paper, PC email, POS, tablet or app alert.
+  if (late) {
+    console.error("late order HELD FOR REVIEW, not sent to the kitchen", JSON.stringify({ order: inserted.id, placed: input.receivedAt, due: input.dueTime ?? null }));
+    return { status: "created", orderId: inserted.id, heldForReview: true };
   }
 
   // --- Deliver the order to every destination this restaurant has ---

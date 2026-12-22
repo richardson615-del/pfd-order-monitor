@@ -106,3 +106,15 @@ ZP2 still stands (it's strictly less load). Orders are unaffected: the webhook a
 Next:
 - Ask Zuppler (Jerry): what is the order-search rate limit and window for the bridge user, and is it blocked?
 - If it recovers on its own, check the call rate against the limit before going back to 3 sweeps a run.
+
+## 9. ZP3 - wait after a 429, and don't print old orders on recovery (2026-12-21)
+
+§8's block is still on (one brief success on Dec 18), and the poller still asked every minute.
+
+- **Cooldown** (`lib/zuppler-cooldown.ts`, migration 083): a 429 stops the search for the longer of `Retry-After` and 5 → 10 → 20 → 40 → 60 min with jitter (`Retry-After` capped at 24 h). Re-reads of orders we hold go on at ZE1's limited rate. A run with any 429 counts as a failure. After a good run: one sweep per run for an hour, then the configured three.
+- **Headers**: every 429 logs `zuppler search: rate limited {...}` with the rate-limit headers only. That should answer "what is the limit and window?" without waiting for Zuppler.
+- **Late orders** (`lib/late-order.ts`): see the contract, "Late orders held for review". Limit in `bridge_settings.zuppler_late_order_minutes` (no row = 90, `0` = off).
+- **Health**: `search_state` on `/api/health`, and "search cooling down until ..." in `zuppler_poll_stale`, which still fires on its usual limit.
+- **Not changed**: the 24 h catch-up cap, and the 5-minute stale limit. A single 429 now waits at least 5 min, so it can trip `zuppler_poll_stale` by itself (the CRM's 30-min clear grace keeps that to one ticket).
+
+Try the search again at once: `update zuppler_poller_state set search_blocked_until = null where id = 1;`

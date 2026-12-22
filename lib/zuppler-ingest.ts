@@ -1,6 +1,7 @@
 import { markOrderCancelled } from "./cancel-mark";
 import { supabaseAdmin } from "./supabase-server";
 import { ingestOrder, sendCancellationEmail, type FirstSeenVia } from "./canonical";
+import type { LateGuard } from "./late-order";
 import type { DetectedVia } from "./order-revisions";
 import {
   fetchZupplerOrder,
@@ -14,6 +15,8 @@ export interface ZupplerIngestResult {
   /** Zuppler's numeric restaurant id - logged so an unmapped one is findable. */
   zupplerRestaurantId?: string | null;
   error?: string;
+  /** ZP3: created, but kept from the kitchen until a person sends it (lib/late-order.ts). */
+  heldForReview?: boolean;
 }
 
 /**
@@ -38,6 +41,8 @@ export async function ingestZupplerOrderByUuid(
     revisionSource?: "zuppler" | "crm" | null;
     changedBy?: string | null;
     changeReason?: string | null;
+    /** ZP3: the poller only - an order first found long after it was placed waits for a person. */
+    lateGuard?: LateGuard | null;
   } = {}
 ): Promise<ZupplerIngestResult> {
   let mapped;
@@ -140,6 +145,7 @@ export async function ingestZupplerOrderByUuid(
     revisionSource: opts.revisionSource ?? null,
     changedBy: opts.changedBy ?? null,
     changeReason: opts.changeReason ?? null,
+    lateGuard: opts.lateGuard ?? null,
     notes: moneyProblem
       ? [`** CHECK TOTALS: ${moneyProblem} **`, mapped.canonical.notes]
           .filter(Boolean)
@@ -152,6 +158,7 @@ export async function ingestZupplerOrderByUuid(
     status: result.status as "created" | "updated" | "duplicate",
     orderId: result.orderId,
     zupplerRestaurantId: mapped.zupplerRestaurantId,
+    ...(result.heldForReview ? { heldForReview: true } : {}),
   };
 }
 

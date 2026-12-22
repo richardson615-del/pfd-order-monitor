@@ -20,6 +20,7 @@ export const maxDuration = 60;
  * poller at a time (lease in zuppler_poller_state), mode from
  * bridge_settings.zuppler_poll_mode (default shadow = ingest nothing).
  * ZQ1: quiet hours (lib/zuppler-quiet.ts) skip most minutes overnight.
+ * ZP3: after a 429 the search waits (lib/zuppler-cooldown.ts); re-reads go on.
  * See lib/zuppler-poll.ts. Responds with counts only - never a token, a
  * customer or an order.
  */
@@ -47,7 +48,7 @@ export async function GET(req: NextRequest) {
   const failed = summary.sweeps.filter((s) => !s.ok).length;
   const detail = summary.skipped
     ? `${summary.mode}: skipped (${summary.skipped})`
-    : `${summary.mode}${summary.quiet === "slow_run" ? " (quiet)" : ""}: ${summary.sweeps.length} sweep(s), ${failed} failed, ${summary.sweeps.reduce((n, s) => n + s.hits, 0)} hit(s)${summary.hot ? `, hot ${summary.hot.read} read / ${summary.hot.capped} capped` : ""}${summary.late ? `, late ${summary.late.read} read / ${summary.late.capped} capped` : ""} in ${Date.now() - started} ms`;
+    : `${summary.search?.state === "cooling_down" ? `search cooling down until ${summary.search.blockedUntil} (${summary.search.streak} in a row); ` : ""}${summary.mode}${summary.quiet === "slow_run" ? " (quiet)" : ""}: ${summary.sweeps.length} sweep(s), ${failed} failed, ${summary.sweeps.reduce((n, s) => n + s.hits, 0)} hit(s)${summary.hot ? `, hot ${summary.hot.read} read / ${summary.hot.capped} capped` : ""}${summary.late ? `, late ${summary.late.read} read / ${summary.late.capped} capped` : ""} in ${Date.now() - started} ms`;
   // ZP: one line per run (counts only) so the run cadence and failed sweeps show in Vercel logs.
   console.log(`zuppler poll run: ${detail}`);
   await recordCronRun(supabaseAdmin(), "zuppler_poll", { ok: failed === 0, detail });
@@ -65,11 +66,13 @@ export async function GET(req: NextRequest) {
     skipped: summary.skipped ?? null,
     quiet: summary.quiet ?? "full",
     auto_promote: autoPromote ? { action: autoPromote.action, reason: (autoPromote as any).reason ?? null } : null,
-    sweeps: summary.sweeps.map((s) => ({ kind: s.kind, ok: s.ok, error: s.error, hits: s.hits, actions: s.actions, unknown_states: s.unknownStates, ingest: s.ingestResults })),
+    sweeps: summary.sweeps.map((s) => ({ kind: s.kind, ok: s.ok, error: s.error, hits: s.hits, held_for_review: s.heldForReview ?? 0, actions: s.actions, unknown_states: s.unknownStates, ingest: s.ingestResults })),
     // ZS1: the 2-minute hot re-read of live orders, and LoadOrder calls against the 60/min cap.
     hot: summary.hot ?? null,
     // ZE1: the re-read of orders past the hot window, on the runs that made one.
     late: summary.late ?? null,
     loads: summary.loads ?? null,
+    // ZP3: ok | cooling_down (no search until blockedUntil) | ramping (one sweep per run); null before migration 083.
+    search: summary.search ?? null,
   });
 }

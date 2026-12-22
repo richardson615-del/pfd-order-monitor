@@ -1,6 +1,6 @@
 # CRM bridge contract
 
-Contract version: **2026-12-09.3** (ZP: `/api/health` `zuppler_api` adds `last_failure_at` / `last_failure_error` (the latest failed poller sweep newer than the last success, redacted, else null), additive; 2026-12-09.2 was ZX6a: "ZDS receiver (capture)" - `ANY /api/zds/...` records every DataDreamers-market request redacted in `zds_inbound_requests` (never an order), `GET /api/crm/zds/requests`, `/api/health` `zds`, migration 080; 2026-12-09.1 was ZX1: "Zuppler status" - `POST /api/crm/orders/:id/zuppler-status` {confirm|prepare|pickup|delivery}, off by default (records `would_send`), issue keys `zuppler_status_failing:<uuid>` / `zuppler_status_down`, migration 079; 2026-12-08.1 was ZQ1: `/api/health` `zuppler_api.quiet`, and `zuppler_poll_stale` allows 15 min during Zuppler quiet hours; 2026-12-05.1 was EF1c: `app_alert_failed` counts live orders only - not completed, not cancelled, inside the tablet's 6 h `STILL_ACTIONABLE_MS`; 2026-12-04.1 was EA1: PFD Partner phones count as an alert device - roster `destinations` may include `"partner_app"`, `restaurant_no_app_device` / `tablet_not_watching` read `app_push_tokens`, `app_alert_failed` title names the oldest order, orders carry `accepted_via` (migration 078); 2026-12-02.2 was ZS4: "Zuppler write-back" - `POST /api/crm/orders/:id/zuppler-edit`, off by default; 2026-12-02.1 was ZS1: "Order changes" - `GET /api/crm/order-changes`, `revision` + `last_change` on order rows, Zuppler item/time changes reach the kitchen; 2026-12-01.4 was ZA9: auto-promote issues + scoreboard `auto_lines`; 2026-12-01.3 was ZA8: Zuppler push queue + `GET /api/crm/zuppler-scoreboard` + `zuppler_push_queue_stuck`; 2026-12-01.2 was ZA4: Zuppler API issue keys + `/api/health` `zuppler_api`; 2026-12-01.1 was ZA2 `arrival.via = "api"`, Zuppler API poller; 2026-11-28.3 was AR2 email arrival times, 2026-11-28.2 AR1 order arrival, 2026-11-28.1 ED3 `update_customer`). Versions are the
+Contract version: **2026-12-21.1** (ZP3: "Late orders held for review" - `resend_app` may answer 409 `held_for_review`, issue key `zuppler_late_orders`, `order_unaccepted:<order id>` also covers a late order; `/api/health` `zuppler_api` adds `search_state`, `search_blocked_until`, `search_429_streak`, `late_orders_waiting`, migration 083, additive; 2026-12-09.3 was ZP: `/api/health` `zuppler_api` adds `last_failure_at` / `last_failure_error` (the latest failed poller sweep newer than the last success, redacted, else null), additive; 2026-12-09.2 was ZX6a: "ZDS receiver (capture)" - `ANY /api/zds/...` records every DataDreamers-market request redacted in `zds_inbound_requests` (never an order), `GET /api/crm/zds/requests`, `/api/health` `zds`, migration 080; 2026-12-09.1 was ZX1: "Zuppler status" - `POST /api/crm/orders/:id/zuppler-status` {confirm|prepare|pickup|delivery}, off by default (records `would_send`), issue keys `zuppler_status_failing:<uuid>` / `zuppler_status_down`, migration 079; 2026-12-08.1 was ZQ1: `/api/health` `zuppler_api.quiet`, and `zuppler_poll_stale` allows 15 min during Zuppler quiet hours; 2026-12-05.1 was EF1c: `app_alert_failed` counts live orders only - not completed, not cancelled, inside the tablet's 6 h `STILL_ACTIONABLE_MS`; 2026-12-04.1 was EA1: PFD Partner phones count as an alert device - roster `destinations` may include `"partner_app"`, `restaurant_no_app_device` / `tablet_not_watching` read `app_push_tokens`, `app_alert_failed` title names the oldest order, orders carry `accepted_via` (migration 078); 2026-12-02.2 was ZS4: "Zuppler write-back" - `POST /api/crm/orders/:id/zuppler-edit`, off by default; 2026-12-02.1 was ZS1: "Order changes" - `GET /api/crm/order-changes`, `revision` + `last_change` on order rows, Zuppler item/time changes reach the kitchen; 2026-12-01.4 was ZA9: auto-promote issues + scoreboard `auto_lines`; 2026-12-01.3 was ZA8: Zuppler push queue + `GET /api/crm/zuppler-scoreboard` + `zuppler_push_queue_stuck`; 2026-12-01.2 was ZA4: Zuppler API issue keys + `/api/health` `zuppler_api`; 2026-12-01.1 was ZA2 `arrival.via = "api"`, Zuppler API poller; 2026-11-28.3 was AR2 email arrival times, 2026-11-28.2 AR1 order arrival, 2026-11-28.1 ED3 `update_customer`). Versions are the
 date of the change plus a counter for that day. Before ED3 this file carried
 no version; every change is additive unless its section says otherwise, and
 a bridge older than a change answers its new action with 400
@@ -450,7 +450,32 @@ one of the 503 `checks`. `last_failure_at` / `last_failure_error` (ZP
 last success - its time and redacted reason, the same text as
 `zuppler_poll_runs.error` (e.g. `http 429: ...`, `auth: ...`), capped at 200
 characters; both `null` when the latest sweep succeeded. Never a token or an
-order.
+order. ZP3 (2026-12-21, additive): `search_state` is `"ok"` or `"cooling down
+until <ISO time>"` while the poller leaves Zuppler's search alone after a 429,
+`search_blocked_until` that time or `null`, `search_429_streak` how many runs
+in a row ended in a 429; all three `null` before migration 083.
+`late_orders_waiting` counts the orders held for review (below).
+
+**Late orders held for review (ZP3, 2026-12-21; additive).** When the API
+poller first finds an order more than 90 minutes after it was placed
+(`bridge_settings.zuppler_late_order_minutes`; `0` = off), the order is stored
+but goes nowhere: no paper, PC email, POS, tablet or app alert, and it is not on
+the tablet, Partner app or order box. An order whose normal kitchen time (due
+minus 60 / 90 / 120 min) is still ahead is not late; it is held and released like
+any advance order. The webhook and the order email are unchanged. On the orders
+feed such an order has `print.state` `"none"` and no app delivery. In the issues
+feed:
+
+- `order_unaccepted:<order id>` (critical, on its restaurant; title "Late order
+  NOT sent to the kitchen: ..."): due less than 2 h ago or still ahead. At most
+  10 at a time. The same key as an unopened order, so the CRM's ticket for
+  dispatch needs no change.
+- `zuppler_late_orders` (warning, fleet-wide): the rest, in one issue.
+
+Both last until the order is sent, completed or cancelled, or for 3 days.
+`resend` and `send_to_kitchen` send it and end the hold. `reprint` prints the
+paper only. `resend_app` answers 409 `held_for_review`, because the CRM's agents
+press it by themselves.
 
 Ticket issues — `job_stuck:<job id>` (queued, claimed **or held** past ten
 minutes) and `job_failed:<job id>` — carry an **`order`** object since

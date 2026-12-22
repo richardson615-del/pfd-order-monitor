@@ -17,16 +17,23 @@
  *                                             with >= 20 Zuppler orders in 28 days.
  *                                             (ZA8 renamed the brief's zuppler_channel_silent.)
  *
+ *   order_unaccepted:<order id>     critical  ZP3: the poller found it long after it was placed, so
+ *                                             nothing was sent; it can still be made. The key the
+ *                                             CRM already sends to dispatch
+ *   zuppler_late_orders             warning   ZP3: the same, for orders over 2 h past due
+ *
  * Pure evaluation (zupplerApiIssues) is separate from collection so it is
  * tested without a database. Collection never throws: a failed read is null,
  * and null raises nothing.
  */
 import type { HealthIssue } from "./health";
+import { dueLabel } from "./order-display";
 import { supabaseAdmin } from "./supabase-server";
 import type { PollMode } from "./zuppler-poll";
 import { readPollMode } from "./zuppler-poll-store";
 import { PUSH_QUEUE_STUCK_MINUTES } from "./zuppler-push";
 import { recentAutoEvents } from "./zuppler-auto-promote";
+import { REVIEW_HOLD_FLOOR } from "./late-order";
 import { hasHotZupplerOrders, isQuietNow, pollStaleLimitMinutes, readQuietSettings } from "./zuppler-quiet";
 
 export const AUTH_FAILURE_RUNS = 3;
@@ -35,6 +42,11 @@ export const MISSED_LOOKBACK_MS = 2 * 3600_000;
 /** Give the poller this long to have seen a fresh order before calling it missed. */
 export const MISSED_GRACE_MS = 3 * 60_000;
 export const MISSED_MAX_ISSUES = 10;
+/** ZP3: past this long after the due time nobody is waiting on the food (canonical KITCHEN_CHANGE_OVERDUE_MS). */
+export const LATE_ORDER_OVER_MS = 2 * 3600_000;
+export const LATE_ORDER_MAX_ISSUES = 10;
+/** How long an order nobody has sent, cancelled or completed stays in the feed. */
+export const LATE_ORDER_LOOKBACK_MS = 3 * 24 * 3600_000;
 export const PUSH_SILENT_WINDOW_MS = 2 * 3600_000;
 /** The webhook fires late (after Shipday accepts, ~25 min on #7be85faf): only judge orders older than this. */
 export const PUSH_SILENT_MIN_AGE_MS = 45 * 60_000;
@@ -62,7 +74,20 @@ export interface ZupplerApiHealth {
    * minute is quiet with no live Zuppler orders. Absent = daytime rules.
    */
   quiet?: { hours: string | null; everyMin: string | null; active: boolean };
+  /** ZP3 (083): the search cooldown after a 429. Null / absent = unknown (before the migration). */
+  cooldown?: { blockedUntil: string | null; streak: number } | null;
+  /** ZP3: orders the poller stored but did not send, still waiting for a person. */
+  lateOrders?: { id: string; order_number: string | null; restaurant_id: string | null; restaurant_name: string | null; placed_at: string | null; due_time: string | null }[];
 }
+
+const coolingUntil = (z: ZupplerApiHealth, now: Date): string | null =>
+  z.cooldown?.blockedUntil && Date.parse(z.cooldown.blockedUntil) > now.getTime() ? z.cooldown.blockedUntil : null;
+
+/** ZP3: can the kitchen still act on it? Judged by the due time, or by the placed time for an order without one. */
+const lateOrderOpen = (o: { due_time: string | null; placed_at: string | null }, now: Date) => {
+  const at = Date.parse(o.due_time ?? o.placed_at ?? "");
+  return !Number.isFinite(at) || now.getTime() - at <= LATE_ORDER_OVER_MS;
+};
 
 const minutesSince = (iso: string | null, now: Date) => (iso ? (now.getTime() - Date.parse(iso)) / 60_000 : null);
 
@@ -97,6 +122,31 @@ export function zupplerApiIssues(z: ZupplerApiHealth | null | undefined, now: Da
       out.push({ key: `zuppler_auto_${e.kind}`, severity: "warning", title: AUTO_TITLES[e.kind], detail: `${e.detail} (at ${e.at}; set by auto-za9; zuppler_auto_promote = 'off' disables ZA9)`, restaurant_id: null });
     }
   }
+
+  // ZP3: orders stored but not sent. Whatever the mode is now, somebody has to decide.
+  const late = z.lateOrders ?? [];
+  const open = late.filter((o) => lateOrderOpen(o, now)).slice(0, LATE_ORDER_MAX_ISSUES);
+  const name = (o: (typeof late)[number]) => `#${o.order_number ?? o.id.slice(0, 8)} at ${o.restaurant_name ?? "unknown restaurant"}`;
+  for (const o of open) {
+    out.push({
+      key: `order_unaccepted:${o.id}`,
+      severity: "critical",
+      title: `Late order NOT sent to the kitchen: ${name(o)}`,
+      detail: `Zuppler's search only showed this order long after it was placed (${dueLabel(o.placed_at, now.getTime(), null) || "time unknown"}), so it was not printed or sent to the tablet. Due ${o.due_time ? dueLabel(o.due_time, now.getTime(), null) : "ASAP"}. Call the restaurant: if they still need to make it, press Resend on the order; if not, cancel or complete it.`,
+      restaurant_id: o.restaurant_id,
+    });
+  }
+  const rest = late.filter((o) => !open.includes(o));
+  if (rest.length) {
+    out.push({
+      key: "zuppler_late_orders",
+      severity: "warning",
+      title: `${rest.length} late Zuppler order(s) stored but not sent to the kitchen`,
+      detail: `The poller found these long after they were placed, so nothing was printed: ${rest.slice(0, LATE_ORDER_MAX_ISSUES).map(name).join(", ")}${rest.length > LATE_ORDER_MAX_ISSUES ? ` and ${rest.length - LATE_ORDER_MAX_ISSUES} more` : ""}. Check with each restaurant whether the order was made, then complete or cancel it.`,
+      restaurant_id: null,
+    });
+  }
+
   if (z.mode === "off") return out;
 
   if (z.authFailures >= AUTH_FAILURE_RUNS) {
@@ -118,7 +168,7 @@ export function zupplerApiIssues(z: ZupplerApiHealth | null | undefined, now: Da
         key: "zuppler_poll_stale",
         severity: "critical",
         title: "Zuppler API poller stalled",
-        detail: `${mins === null ? "No successful Zuppler search has been recorded" : `No successful Zuppler search for ${Math.floor(mins)} min`} while the poller is live${z.configured ? "" : " - ZUPPLER_API_USER / ZUPPLER_API_PASSWORD are not set"}${z.lastFailure ? `; last failure: ${z.lastFailure.error}` : ""}. Orders still arrive by webhook and email. See zuppler_poll_runs and cron_runs (zuppler_poll).`,
+        detail: `${mins === null ? "No successful Zuppler search has been recorded" : `No successful Zuppler search for ${Math.floor(mins)} min`} while the poller is live${z.configured ? "" : " - ZUPPLER_API_USER / ZUPPLER_API_PASSWORD are not set"}${z.lastFailure ? `; last failure: ${z.lastFailure.error}` : ""}${coolingUntil(z, now) ? `; search cooling down until ${coolingUntil(z, now)} (${z.cooldown!.streak} rate-limited run(s) in a row)` : ""}. Orders still arrive by webhook and email. See zuppler_poll_runs and cron_runs (zuppler_poll).`,
         restaurant_id: null,
       });
     }
@@ -174,6 +224,11 @@ export function zupplerApiHealthBlock(z: ZupplerApiHealth | null, now: Date) {
     quiet: Boolean(z.quiet?.active),
     last_failure_at: z.lastFailure?.at ?? null,
     last_failure_error: z.lastFailure ? z.lastFailure.error.slice(0, 200) : null,
+    // ZP3: "ok", "cooling down until <ISO time>", or null when unknown (before migration 083).
+    search_state: z.cooldown ? (coolingUntil(z, now) ? `cooling down until ${coolingUntil(z, now)}` : "ok") : null,
+    search_blocked_until: z.cooldown ? coolingUntil(z, now) : null,
+    search_429_streak: z.cooldown?.streak ?? null,
+    late_orders_waiting: z.lateOrders?.length ?? 0,
   };
 }
 
@@ -210,6 +265,8 @@ export async function collectZupplerApiHealth(admin: any = supabaseAdmin(), now:
     };
     z.pushQueue = await collectPushQueue(admin, now).catch(() => null);
     z.autoEvents = await recentAutoEvents(admin, now.getTime()).catch(() => []);
+    z.cooldown = await collectCooldown(admin).catch(() => null);
+    z.lateOrders = await collectLateOrders(admin, now.getTime());
     const qs = await readQuietSettings(admin);
     const inQuiet = isQuietNow(now.getTime(), qs.hours);
     z.quiet = { ...qs, active: inQuiet && !(await hasHotZupplerOrders(admin, now.getTime())) };
@@ -225,6 +282,30 @@ export async function collectZupplerApiHealth(admin: any = supabaseAdmin(), now:
     return z;
   } catch {
     return null;
+  }
+}
+
+async function collectCooldown(admin: any): Promise<ZupplerApiHealth["cooldown"]> {
+  const { data, error } = await admin.from("zuppler_poller_state").select("search_blocked_until, search_429_streak").eq("id", 1).maybeSingle();
+  if (error || !data) return null;
+  return { blockedUntil: data.search_blocked_until ?? null, streak: Number(data.search_429_streak ?? 0) };
+}
+
+async function collectLateOrders(admin: any, nowMs: number): Promise<ZupplerApiHealth["lateOrders"]> {
+  try {
+    const { data, error } = await admin
+      .from("orders")
+      .select("id, order_number, restaurant_id, received_at, due_time, restaurants(name)")
+      .gte("kitchen_hold_until", REVIEW_HOLD_FLOOR)
+      .not("status", "in", "(completed,cancelled)")
+      .gte("created_at", new Date(nowMs - LATE_ORDER_LOOKBACK_MS).toISOString())
+      .order("due_time", { ascending: false })
+      .limit(200);
+    if (error) throw new Error(error.message);
+    return (data ?? []).map((o: any) => ({ id: o.id, order_number: o.order_number ?? null, restaurant_id: o.restaurant_id ?? null, restaurant_name: o.restaurants?.name ?? null, placed_at: o.received_at ?? null, due_time: o.due_time ?? null }));
+  } catch (err) {
+    console.error("health: cannot read orders held for review -", err instanceof Error ? err.message : err);
+    return [];
   }
 }
 

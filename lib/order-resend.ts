@@ -5,6 +5,8 @@ import { resendBy, updateBy } from "./print-policy";
 import { notifyRestaurant } from "./push";
 import { resentBanner, updatedBanner } from "./crm-orders";
 import { EMAIL_SKIP_TEXT, emailSkipReason } from "./email-routing";
+import { heldForReview } from "./late-order";
+import { enqueuePosPush } from "./pos/connections";
 
 /**
  * RESEND from the CRM's Orders area (Nick, 2026-09-29): "we should be able
@@ -53,6 +55,12 @@ export async function resendOrder(order: Record<string, any>, actor: string, mod
     .select("id, name, print_method, app_expected, ticket_email_to, email_crm_orders_only, ticket_footer_text, ticket_footer_url, ticket_logo_b64, ticket_design_style, ticket_text_scale, ticket_footer_mode, ticket_footer_image_b64")
     .eq("id", order.restaurant_id)
     .maybeSingle();
+  // ZP3: an order held for review is hidden from the tablet; a person pressing Resend is the decision to make it.
+  if (mode.kind === "resend" && heldForReview(order as any)) {
+    const { error } = await admin.from("orders").update({ kitchen_hold_until: null }).eq("id", order.id);
+    if (error) console.error("resend: could not clear the review hold", order.id, "-", error.message);
+    await enqueuePosPush(admin, order as any).catch((err) => console.error("resend: POS not queued", order.id, "-", err instanceof Error ? err.message : err));
+  }
   const { data: devices } = await admin
     .from("print_devices")
     .select("id")

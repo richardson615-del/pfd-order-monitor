@@ -47,7 +47,7 @@ function world(): World {
       { id: JL, name: "J & L Liquors", crm_restaurant_id: JL_CRM, zuppler_restaurant_id: "4102", timezone: "America/Chicago" },
     ],
     printers: [{ id: "p1", restaurant_id: EL_MOLCAJETE }, { id: "p2", restaurant_id: JL }],
-    tablets: [{ device_ref: "R8YL42BJPSB", restaurant_id: EL_MOLCAJETE }],
+    tablets: [{ device_ref: "R00TESTTAB0", restaurant_id: EL_MOLCAJETE }],
     orders: [
       { id: "o-before", restaurant_id: EL_MOLCAJETE, received_at: "2026-09-20T18:00:00Z" },
       { id: "o-jl", restaurant_id: JL, received_at: "2026-09-20T18:05:00Z" },

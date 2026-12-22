@@ -81,9 +81,9 @@ test("the bound kiosk unit is named: the most recently seen one when a store run
   // back so the console can say which physical unit is on which wall.
   const one = tabletStatus({
     expected: true, displayMode: "kitchen", heartbeat: null, pushSubscriptions: 0, now: NOW,
-    kioskDevices: [{ device_ref: "R8YL42BJPSB", model: "SM-X133", last_seen_at: ago(120_000), bound_at: ago(86_400_000) }],
+    kioskDevices: [{ device_ref: "R00TESTTAB0", model: "SM-X133", last_seen_at: ago(120_000), bound_at: ago(86_400_000) }],
   });
-  assert.equal(one.device_ref, "R8YL42BJPSB");
+  assert.equal(one.device_ref, "R00TESTTAB0");
   assert.equal(one.device_model, "SM-X133");
   assert.equal(one.device_seen_at, ago(120_000));
   assert.equal(one.device_count, 1);
@@ -91,11 +91,11 @@ test("the bound kiosk unit is named: the most recently seen one when a store run
     expected: true, displayMode: "kitchen", heartbeat: null, pushSubscriptions: 0, now: NOW,
     kioskDevices: [
       { device_ref: "aid:0123abcd", model: null, last_seen_at: null },
-      { device_ref: "R8YL42BJPSB", model: "SM-X133", last_seen_at: ago(60_000) },
+      { device_ref: "R00TESTTAB0", model: "SM-X133", last_seen_at: ago(60_000) },
       { device_ref: "OLDER000001", model: "SM-X133", last_seen_at: ago(3_600_000) },
     ],
   });
-  assert.equal(two.device_ref, "R8YL42BJPSB", "the one that bootstrapped most recently");
+  assert.equal(two.device_ref, "R00TESTTAB0", "the one that bootstrapped most recently");
   assert.equal(two.device_count, 3);
   // A unit that never bootstrapped is still a binding - named when alone.
   assert.equal(tabletStatus({ expected: true, displayMode: "kitchen", heartbeat: null, pushSubscriptions: 0, now: NOW, kioskDevices: [{ device_ref: "aid:0123abcd" }] }).device_ref, "aid:0123abcd");

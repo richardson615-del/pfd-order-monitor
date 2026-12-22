@@ -35,6 +35,18 @@ if (m) {
 const config = require(join(root, "next.config.js"));
 check("images.unoptimized is true (/_next/image returns 404)", config?.images?.unoptimized === true);
 
+async function checkHeaders() {
+  const rules: { source: string; headers: { key: string; value: string }[] }[] = await config.headers();
+  const all = rules.find((r) => r.source === "/:path*");
+  const value = (key: string) => all?.headers.find((h) => h.key === key)?.value;
+  check("every route sends X-Content-Type-Options: nosniff", value("X-Content-Type-Options") === "nosniff");
+  check("every route sends Referrer-Policy: strict-origin-when-cross-origin", value("Referrer-Policy") === "strict-origin-when-cross-origin");
+  const sw = rules.find((r) => r.source === "/sw.js");
+  check("sw.js keeps its no-cache and scope headers", !!sw?.headers.some((h) => h.key === "Service-Worker-Allowed") && !!sw?.headers.some((h) => /no-store/.test(h.value)));
+  const keys = rules.flatMap((r) => r.headers.map((h) => h.key.toLowerCase()));
+  check("no CSP or frame header", !keys.some((k) => k.startsWith("content-security-policy") || k === "x-frame-options"));
+}
+
 function walk(dir: string, out: string[] = []): string[] {
   for (const name of readdirSync(dir)) {
     if (name === "node_modules" || name.startsWith(".")) continue;
@@ -49,8 +61,16 @@ const users = ["app", "components", "lib"]
   .filter((f) => /from\s+["']next\/image["']/.test(readFileSync(f, "utf8")));
 check("no file imports next/image (unoptimized would change its output)", users.length === 0, users.join(", "));
 
-if (failures) {
-  console.error(`\n${failures} check(s) failed`);
-  process.exit(1);
-}
-console.log("\nnext security: all checks passed");
+checkHeaders().then(
+  () => {
+    if (failures) {
+      console.error(`\n${failures} check(s) failed`);
+      process.exit(1);
+    }
+    console.log("\nnext security: all checks passed");
+  },
+  (err) => {
+    console.error(err);
+    process.exit(1);
+  }
+);

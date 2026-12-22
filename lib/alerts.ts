@@ -128,6 +128,56 @@ export async function sendSms(body: string): Promise<{ sent: number; failed: num
   return { sent, failed };
 }
 
+/** Discord refuses a message over 2,000 characters, so one longer than this would fail on every retry. */
+const WEBHOOK_MAX = 1900;
+
+export function webhookConfigured(): boolean {
+  return !!process.env.ALERT_WEBHOOK_URL;
+}
+
+const issueLine = (i: HealthIssue) =>
+  `${i.severity === "critical" ? "\u{1F534}" : "\u{1F7E1}"} ${i.title}\n   ${i.detail}`;
+
+/**
+ * One webhook message, holding as many issues as fit, in the order given.
+ * `included` is what the message really names: only those may be marked
+ * delivered. The rest go out on the next run, a minute later.
+ */
+export function composeWebhookAlert(newIssues: HealthIssue[]): { text: string; included: HealthIssue[] } {
+  const head = `*Order Monitor: ${newIssues.length} new issue${newIssues.length === 1 ? "" : "s"}*`;
+  const room = WEBHOOK_MAX - head.length - 40; // 40: the "more to follow" line
+  const included: HealthIssue[] = [];
+  let body = "";
+  for (const i of newIssues) {
+    const next = `${body}\n\n${truncate(issueLine(i), room - 2)}`;
+    if (next.length > room) break;
+    body = next;
+    included.push(i);
+  }
+  const more = newIssues.length - included.length;
+  return { text: head + body + (more > 0 ? `\n\n(+${more} more to follow)` : ""), included };
+}
+
+/**
+ * Which of the new issues somebody was actually told about, so everything else
+ * is tried again on the next run. A webhook that is configured and failed is
+ * not a delivery. An issue with no channel to go to (nothing configured, or a
+ * warning when only texts are) counts as handled: there is nothing to retry
+ * towards. Paused texts are no channel (smsEnabled).
+ */
+export function deliveredIssues(
+  fresh: HealthIssue[],
+  webhook: { configured: boolean; ok: boolean; included: HealthIssue[] },
+  sms: { configured: boolean; sent: number }
+): HealthIssue[] {
+  const posted = new Set(webhook.included.map((i) => i.key));
+  return fresh.filter((i) => {
+    const textable = sms.configured && i.severity === "critical";
+    if (!webhook.configured && !textable) return true;
+    return (webhook.configured && webhook.ok && posted.has(i.key)) || (textable && sms.sent > 0);
+  });
+}
+
 /** Slack/Discord-compatible webhook. Also never throws. */
 export async function sendWebhook(text: string): Promise<boolean> {
   const url = process.env.ALERT_WEBHOOK_URL;

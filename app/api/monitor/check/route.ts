@@ -3,7 +3,7 @@ import { constantTimeEquals } from "@/lib/crm-auth";
 import { supabaseAdmin } from "@/lib/supabase-server";
 import { recoverNewlyMappedZupplerOrders, recoverRefusedZupplerOrders, type RecoverResult } from "@/lib/zuppler-recover";
 import { collectSnapshot, evaluateHealth, sortIssues, type HealthIssue } from "@/lib/health";
-import { composeSmsAlert, sendSms, sendWebhook, twilioConfigured, smsConfigGaps } from "@/lib/alerts";
+import { composeSmsAlert, composeWebhookAlert, deliveredIssues, sendSms, sendWebhook, twilioConfigured, smsConfigGaps, webhookConfigured } from "@/lib/alerts";
 import { recordCronRun, MONITOR_JOB } from "@/lib/cron-liveness";
 import { promoteDueEzCaterOrders } from "@/lib/ezcater-promote";
 import { releaseAdvanceOrders } from "@/lib/advance-hold";
@@ -29,9 +29,6 @@ export const maxDuration = 30;
  * segment and interrupts someone, so it gets criticals only. With neither
  * configured the checks still run and record state.
  */
-const line = (i: HealthIssue) =>
-  `${i.severity === "critical" ? "\u{1F534}" : "\u{1F7E1}"} ${i.title}\n   ${i.detail}`;
-
 export async function GET(req: NextRequest) {
   // Two things wrong with the version this replaces, both found in the
   // 2026-09-11 security review:
@@ -174,29 +171,35 @@ export async function GET(req: NextRequest) {
   }
 
   let sms = { sent: 0, failed: 0 };
+  let webhookOk: boolean | null = null; // null = nothing to post this run
   if (fresh.length) {
-    await sendWebhook(
-      `*Order Monitor: ${fresh.length} new issue${fresh.length > 1 ? "s" : ""}*\n\n` +
-        fresh.map(line).join("\n\n")
-    );
+    const post = composeWebhookAlert(fresh);
+    webhookOk = await sendWebhook(post.text);
     // Criticals only, and one message however many there are.
     const text = composeSmsAlert(fresh);
     if (text) sms = await sendSms(text);
 
-    // Mark delivered only when something actually got through. With no
-    // channel configured at all there is nothing to retry towards, so those
-    // are stamped too - otherwise every run would "retry" forever.
-    // Texts paused (ALERT_SMS_ENABLED unset) counts as no SMS channel.
-    const delivered = sms.sent > 0 || !twilioConfigured();
-    if (delivered) {
-      await admin
+    // Mark delivered only what actually got through, webhook included: a
+    // failed post used to be stamped as sent and was never tried again.
+    // With no channel configured at all there is nothing to retry towards,
+    // so those are stamped too (deliveredIssues).
+    const delivered = deliveredIssues(
+      fresh,
+      { configured: webhookConfigured(), ok: webhookOk, included: post.included },
+      { configured: twilioConfigured(), sent: sms.sent }
+    );
+    if (delivered.length) {
+      const { error } = await admin
         .from("monitor_alerts")
         .update({ notified_at: now })
-        .in("key", fresh.map((i) => i.key));
-    } else {
+        .in("key", delivered.map((i) => i.key));
+      if (error) console.error("monitor: could not record delivery, these will repeat next run -", error.message);
+    }
+    if (delivered.length < fresh.length) {
+      const told = new Set(delivered);
       console.error(
         "monitor: alert raised but NOT delivered - will retry next run",
-        { keys: fresh.map((i) => i.key), sms_failed: sms.failed }
+        { keys: fresh.filter((i) => !told.has(i)).map((i) => i.key), webhook_ok: webhookOk, sms_failed: sms.failed }
       );
     }
   }
@@ -241,7 +244,8 @@ export async function GET(req: NextRequest) {
     ezcater,
     advance,
     channels: {
-      webhook: !!process.env.ALERT_WEBHOOK_URL,
+      webhook: webhookConfigured(),
+      webhook_ok: webhookOk,
       sms: twilioConfigured(),
       // Names only, never values - so a dead channel says which piece is missing.
       ...(twilioConfigured() ? {} : { sms_missing: smsConfigGaps() }),

@@ -508,17 +508,7 @@ export async function ingestOrder(
       return;
     }
     // Otherwise unchanged: one job per active device.
-    const { data: devices } = await admin
-      .from("print_devices")
-      .select("id")
-      .eq("restaurant_id", input.restaurantId)
-      .eq("is_active", true);
-
-    if (devices?.length) {
-      await admin.from("print_jobs").insert(
-        devices.map((d) => ({ order_id: inserted.id, device_id: d.id, queued_by: "ingest" }))
-      );
-    }
+    await queueIngestTickets(admin, inserted.id, input.restaurantId);
   });
 
   // W1 (082): the restaurant's own POS (Square first). Queues only - the
@@ -657,6 +647,53 @@ export async function applyZupplerRevision(
     });
   }
   return { status: "updated", orderId: existing.id };
+}
+
+/**
+ * Queues a new order's ticket: one print job per active printer. Returns how
+ * many printers it is for (0 = the restaurant has none).
+ *
+ * supabase-js reports a failure in `error` instead of throwing, and both calls
+ * here used to ignore it: a failed printer lookup read as "no printer" and a
+ * failed insert as success, so an order could exist with no ticket and no
+ * trace. Each is now tried twice, then thrown to attempt(), which logs it. The
+ * alert itself comes from the minute monitor (missingTicketOrders in
+ * lib/health.ts), which finds the order by its missing job - so it is also
+ * raised when this process died before it could report anything.
+ *
+ * Never a second ticket: `unique (order_id, device_id)` plus "ignore
+ * duplicates" means a retry after a write whose answer was lost adds nothing
+ * and leaves the job already there untouched, whatever state it is in.
+ */
+export async function queueIngestTickets(admin: any, orderId: string, restaurantId: string, retryDelayMs = 300): Promise<number> {
+  const devices: { id: string }[] =
+    (await twice("printer lookup", retryDelayMs, () =>
+      admin.from("print_devices").select("id").eq("restaurant_id", restaurantId).eq("is_active", true)
+    )) ?? [];
+  if (!devices.length) return 0;
+  await twice("print job insert", retryDelayMs, () =>
+    admin.from("print_jobs").upsert(
+      devices.map((d) => ({ order_id: orderId, device_id: d.id, queued_by: "ingest" })),
+      { onConflict: "order_id,device_id", ignoreDuplicates: true }
+    )
+  );
+  return devices.length;
+}
+
+/** Runs a database call, once more if it fails, then throws. */
+async function twice(what: string, retryDelayMs: number, run: () => PromiseLike<{ data: any; error: any }>): Promise<any> {
+  let last = "";
+  for (let tries = 1; tries <= 2; tries++) {
+    try {
+      const { data, error } = await run();
+      if (!error) return data;
+      last = error.message ?? String(error);
+    } catch (err) {
+      last = err instanceof Error ? err.message : String(err);
+    }
+    if (tries === 1) await new Promise((r) => setTimeout(r, retryDelayMs));
+  }
+  throw new Error(`${what} failed twice: ${last}`);
 }
 
 /**

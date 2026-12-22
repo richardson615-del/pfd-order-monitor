@@ -227,7 +227,7 @@ itself.
   "shell_version": 4|null,      // Android shell appVersionCode from the last heartbeat; null = it did not say
   "display_mode": "kitchen",    // as above
   "user_agent": "…|null",       // roughly which device; not identity
-  "device_ref": "R8YL42BJPSB|aid:…|null", // the kiosk unit bound to this restaurant (kiosk_devices, I1): Hexnode serial or aid:<ANDROID_ID>; null = no binding pushed
+  "device_ref": "R00TESTTAB0|aid:…|null", // the kiosk unit bound to this restaurant (kiosk_devices, I1): Hexnode serial or aid:<ANDROID_ID>; null = no binding pushed
   "device_seen_at": "…|null",   // when that unit last bootstrapped; null = never / no binding
   "device_model": "…|null",     // what it said it was on bootstrap; not identity
   "device_count": 1             // units bound here; 2 = a store that runs two (device_ref is the most recently seen)
@@ -474,6 +474,15 @@ and then it prints once with no retry loop. Out of paper / cover open
 burning three attempts in fifteen seconds; a held job surfaces as
 `job_stuck` with the reason after ten minutes and as `job_failed` ("…for
 over an hour") after sixty.
+
+`job_failed:no-ticket-<order id>` (2026-12-21) is the same kind of issue for an
+order that has **no print job at all**: a live order at a restaurant with an
+active printer, two minutes to two hours after its ticket should have been
+queued (arrival, or an advance order's release). Its `order.id` is null on
+purpose, so nothing reprints it automatically; `order.order_number` says which
+order to reprint by hand. Never for an email or tablet-only restaurant, a held
+advance order, a cancelled, completed or test order, or an order older than the
+restaurant's printer.
 
 `order_unaccepted:<order id>` is **critical** and per order (2026-09-15): a
 customer order on a tablet restaurant that nobody has **opened** three
@@ -2003,8 +2012,10 @@ cancellation cannot print as though it were a new order.
 
 ### Monitoring
 
-`email_send_failed` is **critical and pages**: an email job older than 5
-minutes with no `sent_at`. For an AEM restaurant the email IS the ticket -
+`email_send_failed:<order id>` is **critical and pages**: an email job older
+than 5 minutes with no `sent_at`, for an order that is not completed or
+cancelled, until it is 24 hours old. One issue per order since 2026-12-21; before
+that every unsent email shared the bare key `email_send_failed`. For an AEM restaurant the email IS the ticket -
 there is no queued job waiting on a printer that might come back, and nobody
 at the restaurant sees anything at all.
 

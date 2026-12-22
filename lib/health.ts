@@ -20,6 +20,7 @@ import { collectZupplerStatusHealth } from "./zuppler-api/status-store";
 import { collectRestaurantVolumes, volumeIssues, type RestaurantVolume } from "@/lib/volume-baseline";
 import { dueLabel, isScheduled } from "@/lib/order-display";
 import { STILL_ACTIONABLE_MS } from "@/lib/kiosk";
+import { heldForReview } from "./late-order";
 
 export type IssueSeverity = "critical" | "warning";
 
@@ -1085,7 +1086,7 @@ async function collectSnapshotInner(): Promise<HealthSnapshot> {
     // past which the tablet itself stops asking (STILL_ACTIONABLE_MS).
     const { data: openOrders } = await admin
       .from("orders")
-      .select("id, order_number, restaurant_id, received_at, due_time")
+      .select("id, order_number, restaurant_id, received_at, due_time, kitchen_hold_until")
       .in("restaurant_id", ackRestaurants.map((r: any) => r.id))
       .is("accepted_at", null)
       .not("status", "in", "(cancelled,completed)")
@@ -1094,6 +1095,7 @@ async function collectSnapshotInner(): Promise<HealthSnapshot> {
       .order("received_at", { ascending: true })
       .limit(500);
     for (const o of openOrders ?? []) {
+      if (heldForReview(o)) continue; // ZP3: never sent, and flagged on its own (lib/zuppler-health.ts)
       unacceptedOrders.push({
         id: o.id,
         order_number: o.order_number ?? null,

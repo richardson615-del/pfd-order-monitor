@@ -13,6 +13,7 @@ import { resendOrder } from "@/lib/order-resend";
 import { isValidTimeZone } from "@/lib/clock";
 import { UUID_RE } from "@/lib/restaurant-ref";
 import { sendOrderToKitchen } from "@/lib/advance-hold";
+import { heldForReview } from "@/lib/late-order";
 import { parseDriverPush } from "@/lib/orderbox";
 import { setOrderDriver } from "@/lib/orderbox-server";
 import { parseCustomerUpdate } from "@/lib/customer-update";
@@ -116,6 +117,10 @@ export const dynamic = "force-dynamic";
  *               Never refused for a settled order - it only feeds a screen.
  *               Answers { ok, action, changed }.
  *
+ * ZP3: resend_app also answers 409 held_for_review for an order the poller
+ * found long after it was placed (lib/late-order.ts). resend and
+ * send_to_kitchen send it and end the hold.
+ *
  * reprint / resend_app: 409 on a cancelled or completed order: the food is
  * not to be made, or already was. The actor is the CRM session's email,
  * passed through - the bridge cannot know it otherwise.
@@ -135,7 +140,7 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
   const admin = supabaseAdmin();
   const { data: order } = await admin
     .from("orders")
-    .select("id, restaurant_id, order_number, ticket_no, status, source, received_at, customer_name, customer_total")
+    .select("id, restaurant_id, order_number, ticket_no, status, source, received_at, customer_name, customer_total, kitchen_hold_until")
     .eq("id", params.id)
     .maybeSingle();
   if (!order) return NextResponse.json({ error: "order not found", code: "order_not_found" }, { status: 404 });
@@ -256,6 +261,11 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
       queued: result.queued.map((q) => ({ job_id: q.jobId, device_id: q.deviceId, device_name: q.deviceName, requeued: q.requeued })),
       note: "Queued. The printer prints it on its next poll - typically within a few seconds.",
     });
+  }
+
+  // ZP3: the CRM's agents press this by themselves on an unopened order; one held for review waits for a person.
+  if (heldForReview(order)) {
+    return NextResponse.json({ error: "this order was found long after it was placed and is held for a person; use resend or send_to_kitchen to send it", code: "held_for_review" }, { status: 409 });
   }
 
   // resend_app

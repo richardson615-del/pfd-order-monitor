@@ -1,6 +1,8 @@
 import { supabaseAdmin } from "./supabase-server";
 import { ADVANCE_RELEASE_QUEUED_BY, ADVANCE_RELEASE_STALE_MS, advanceHoldMinutes, advanceReleaseDue, maxAdvanceWindowMinutes } from "./advance-order";
 import { emailSkipReason } from "./email-routing";
+import { heldForReview } from "./late-order";
+import { enqueuePosPush } from "./pos/connections";
 
 export * from "./advance-order";
 
@@ -52,7 +54,7 @@ export async function releaseAdvanceOrders(now: number = Date.now(), windowMinut
   try {
     const { data, error } = await admin
       .from("orders")
-      .select("id, restaurant_id, source, due_time, received_at, customer_total")
+      .select("id, restaurant_id, source, due_time, received_at, customer_total, kitchen_hold_until")
       .not("due_time", "is", null)
       .lte("due_time", new Date(now + maxAdvanceWindowMinutes(windowMinutes) * 60_000).toISOString())
       .gte("due_time", new Date(now - ADVANCE_RELEASE_STALE_MS).toISOString())
@@ -61,7 +63,8 @@ export async function releaseAdvanceOrders(now: number = Date.now(), windowMinut
       .is("completed_at", null)
       .limit(300);
     if (error) throw new Error(error.message);
-    orders = (data ?? []).filter((o: any) => o.source !== "test" && o.source !== "ezcater" && advanceReleaseDue(o, now, windowMinutes));
+    // ZP3: an order held for a person is never released by the clock.
+    orders = (data ?? []).filter((o: any) => !heldForReview(o) && o.source !== "test" && o.source !== "ezcater" && advanceReleaseDue(o, now, windowMinutes));
   } catch (err) {
     out.errors++;
     console.error("advance hold: could not read due orders -", err instanceof Error ? err.message : err);
@@ -129,6 +132,9 @@ export type SendToKitchenResult =
  */
 export async function sendOrderToKitchen(orderId: string, queuedBy: string, nowIso: string = new Date().toISOString()): Promise<SendToKitchenResult> {
   const admin = supabaseAdmin();
+  // ZP3: a held-for-review order skipped the POS at ingest; it goes there now that a person sends it.
+  const { data: before } = await admin.from("orders").select("id, restaurant_id, source, kitchen_hold_until").eq("id", orderId).maybeSingle();
+  if (heldForReview(before)) await enqueuePosPush(admin, before as any).catch((err) => console.error("late order: POS not queued", orderId, "-", err instanceof Error ? err.message : err));
   // 061: the tablet and Partner app get it now too (alert included), whatever else follows.
   const tablet = await releaseToTablet(orderId);
   if ((await ordersAlreadySent([orderId])).has(orderId)) return tablet ? { sent: true, to: "tablet" } : { sent: false, reason: "already_sent" };

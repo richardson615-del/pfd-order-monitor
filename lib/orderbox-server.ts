@@ -9,6 +9,7 @@ import { endBusy, recordCookTimeChange, sweepExpiredBusy } from "./cook-time-dat
 import { PAUSE_RATE_LIMIT, livePause, parsePause, pauseMessageBody } from "./store";
 import { RATE_WINDOW_MS, overRateLimit } from "./messages";
 import { parseMenuEdits, pendingPrices, pendingRefs, type TabletMenu } from "./menu-editor";
+import { heldForReview } from "./late-order";
 import { localDayKey } from "./local-day";
 import { queueOrderToPrinters } from "./print-queue";
 import {
@@ -67,7 +68,7 @@ export function useBoxBackendForTests(admin: () => any, queue?: typeof queueOrde
 const ACTOR = "Order box";
 const WHO = { source: "tablet" as const, actor: ACTOR };
 const BOX_ORDER_SELECT =
-  "id, order_number, ticket_no, source, order_type, status, received_at, due_time, accepted_at, ready_minutes, ready_by, ready_at, customer_name, items, items_total, driver_name, driver_status, driver_eta_at, kitchen_denied_at, restaurant_id";
+  "id, order_number, ticket_no, source, order_type, status, received_at, due_time, accepted_at, ready_minutes, ready_by, ready_at, customer_name, items, items_total, driver_name, driver_status, driver_eta_at, kitchen_denied_at, kitchen_hold_until, restaurant_id";
 
 const ok = (pairs: Array<[string, string | number | boolean | null | undefined]> = []): BoxResult => ({ status: 200, body: boxReply([["ok", 1], ...pairs]) });
 const fail = (status: number, error: string): BoxResult => ({ status, body: boxReply([["ok", 0], ["error", boxText(error, 120)]]) });
@@ -120,8 +121,10 @@ export async function boxSync(device: BoxDevice, now = Date.now()): Promise<BoxR
   ]);
   if (ordersRes.error) return fail(500, "Could not read orders");
 
+  // ZP3: an order held for a person isn't the kitchen's yet.
+  const rows = (ordersRes.data ?? []).filter((o: any) => !heldForReview(o));
   const today = localDayKey(now, zone);
-  const todays = (ordersRes.data ?? []).filter((o: any) => localDayKey(o.received_at, zone) === today);
+  const todays = rows.filter((o: any) => localDayKey(o.received_at, zone) === today);
   const summary = todaySummary(todays as any);
   const busy = liveBusy(r, now);
   const pause = livePause(r, new Date(now));
@@ -143,7 +146,7 @@ export async function boxSync(device: BoxDevice, now = Date.now()): Promise<BoxR
   if (command) pairs.push(["cmd", command]);
   for (const m of msgRes.data ?? []) pairs.push(["msg", `${epochOf(m.created_at)}|${m.read_at ? 1 : 0}|${boxText(m.author ?? "PFD", 24)}|${boxText(m.body, 160)}`]);
   // Today's orders, newest first; an older order still open in the kitchen (past midnight) stays on.
-  const live = (ordersRes.data ?? []).filter((o: any) => localDayKey(o.received_at, zone) === today || !["completed", "cancelled"].includes(o.status));
+  const live = rows.filter((o: any) => localDayKey(o.received_at, zone) === today || !["completed", "cancelled"].includes(o.status));
   for (const o of live.slice(0, SYNC_ORDER_LIMIT)) pairs.push(["o", orderLine(o as BoxOrderRow)]);
   // Firmware 1.2: what's in each order, so opening any order shows its items
   // (Matt 2026-12-04: "need to be able to see items on the screen when opening an order").

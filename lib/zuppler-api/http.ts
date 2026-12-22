@@ -25,12 +25,37 @@ export class ZupplerShapeError extends Error {
   }
 }
 
-/** Non-2xx / network / timeout after retries. `status` is null for network errors and timeouts. */
+/**
+ * Non-2xx / network / timeout after retries. `status` is null for network
+ * errors and timeouts. `retryAfterMs` (ZP3): how long the answer's Retry-After
+ * asked us to wait, null when it didn't say.
+ */
 export class ZupplerHttpError extends Error {
-  constructor(message: string, readonly status: number | null) {
+  constructor(message: string, readonly status: number | null, readonly retryAfterMs: number | null = null) {
     super(message);
     this.name = "ZupplerHttpError";
   }
+}
+
+/** ZP3: Retry-After as milliseconds from now. Seconds or an HTTP date; a past date is 0; anything else is null. */
+export function parseRetryAfter(value: string | null | undefined, now: number = Date.now()): number | null {
+  const v = (value ?? "").trim();
+  if (/^\d+$/.test(v)) return Number(v) * 1000;
+  // An HTTP date names a month; Date.parse alone would also accept "-5" or "1.5" as a date.
+  if (!/[a-z]{3}/i.test(v)) return null;
+  const t = Date.parse(v);
+  return Number.isFinite(t) ? Math.max(0, t - now) : null;
+}
+
+const RATE_LIMIT_HEADER = /^(retry-after|(x-)?rate-?limit(-[a-z0-9-]+)?)$/i;
+
+/** ZP3: the answer's rate-limit headers, and no others, for the log. Values redacted and cut. */
+export function rateLimitHeaders(headers: Headers): Record<string, string> {
+  const out: Record<string, string> = {};
+  headers.forEach((value, name) => {
+    if (RATE_LIMIT_HEADER.test(name)) out[name.toLowerCase()] = redact(value).slice(0, 100);
+  });
+  return out;
 }
 
 const TOKENISH = /\b(?:Bearer\s+)?[A-Za-z0-9_\-]{24,}\b/g;

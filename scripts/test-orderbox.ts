@@ -425,6 +425,19 @@ test("session: a prep time picked on the box accepts with it", async () => {
   assert.equal(db.tables.orders.find((x) => x.id === O1)!.ready_minutes, 45, "and re-times after");
 });
 
+test("ZP3: an order held for a person is not on the box, nor in its totals; one held to a real time still is", async () => {
+  const db = session();
+  const dev = (await box.findBoxDevice("PFD-KEY"))!;
+  const today = val((await box.boxSync(dev)).body, "today");
+  Object.assign(db.tables.orders.find((x) => x.id === O1)!, { kitchen_hold_until: "9999-12-31T00:00:00+00:00" });
+  const r = await box.boxSync(dev);
+  assert.ok(!r.body.includes(O1));
+  assert.ok(r.body.includes(O2));
+  assert.notEqual(val(r.body, "today"), today);
+  Object.assign(db.tables.orders.find((x) => x.id === O1)!, { kitchen_hold_until: new Date(Date.now() + 3600_000).toISOString() });
+  assert.ok((await box.boxSync(dev)).body.includes(O1), "unchanged for an ordinary hold");
+});
+
 test("session: deny works only for an unaccepted Uber Eats order", async () => {
   const db = session();
   const dev = (await box.findBoxDevice("PFD-KEY"))!;

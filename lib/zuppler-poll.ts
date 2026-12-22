@@ -24,6 +24,8 @@ import type { DetectedVia } from "./order-revisions";
 import type { ZupplerIngestResult } from "./zuppler-ingest";
 import type { ZupplerOrderSource } from "./zuppler-api";
 import type { QuietDecision } from "./zuppler-quiet";
+import { cooldownAfter429, searchBlocked, searchRamping, type SearchCooldown } from "./zuppler-cooldown";
+import { DEFAULT_LATE_ORDER_MINUTES, type LateGuard } from "./late-order";
 import { ZupplerAuthError, ZupplerHttpError, ZupplerShapeError, redact, type ZupplerSearchHit } from "./zuppler-api";
 
 export type PollMode = "off" | "shadow" | "live";
@@ -283,7 +285,11 @@ export interface PollStore {
   getMode(): Promise<PollMode>;
   tryLease(owner: string, nowMs: number, untilMs: number): Promise<boolean>;
   releaseLease(owner: string): Promise<void>;
-  getState(): Promise<{ liveHighWater: number | null; lastReconcileAt: number | null }>;
+  /** ZP3: `cooldown` is absent when it can't be read (before migration 083): the poller then searches as it did before. */
+  getState(): Promise<{ liveHighWater: number | null; lastReconcileAt: number | null; cooldown?: SearchCooldown | null }>;
+  setCooldown?(c: SearchCooldown): Promise<void>;
+  /** ZP3: minutes after placing past which a newly found order waits for a person. Absent = the default. */
+  lateOrderMinutes?(): Promise<number>;
   setHighWater(ms: number): Promise<void>;
   setReconciled(ms: number): Promise<void>;
   /** Every Zuppler restaurant id a bridge restaurant owns (restaurant_zuppler_ids + legacy column). */
@@ -300,7 +306,7 @@ export interface PollStore {
   markReread?(uuids: string[], atMs: number): Promise<void>;
 }
 
-export type IngestFn = (uuid: string, opts: { firstSeenVia: FirstSeenVia; detectedVia?: DetectedVia }) => Promise<ZupplerIngestResult>;
+export type IngestFn = (uuid: string, opts: { firstSeenVia: FirstSeenVia; detectedVia?: DetectedVia; lateGuard?: LateGuard }) => Promise<ZupplerIngestResult>;
 
 export interface PollDeps {
   store: PollStore;
@@ -308,6 +314,7 @@ export interface PollDeps {
   ingest: IngestFn;
   now?: () => number;
   sleep?: (ms: number) => Promise<void>;
+  random?: () => number;
   owner?: string;
   /** ZQ1: this run's quiet-hours decision (lib/zuppler-quiet.ts). Absent = always full. */
   quiet?: (nowMs: number) => Promise<QuietDecision>;
@@ -321,6 +328,10 @@ export interface SweepSummary {
   actions: Partial<Record<HitAction, number>>;
   unknownStates: string[];
   ingestResults: Partial<Record<string, number>>;
+  /** ZP3: what a 429 asked us to wait, when it said. */
+  retryAfterMs?: number | null;
+  /** ZP3: orders stored but kept from the kitchen for a person (lib/late-order.ts). */
+  heldForReview?: number;
 }
 
 export interface HotSummary {
@@ -343,6 +354,8 @@ export interface PollSummary {
   late?: HotSummary;
   /** ZS1: LoadOrder calls this run made, against the cap. */
   loads?: { made: number; cap: number; capped: number };
+  /** ZP3: the search cooldown as this run left it. Absent before migration 083. */
+  search?: { state: "ok" | "cooling_down" | "ramping"; blockedUntil: string | null; streak: number };
 }
 
 /** A short, redacted reason for zuppler_poll_runs.error. ZA4 keys alarms off the prefix. */
@@ -353,7 +366,7 @@ export function failureReason(err: unknown): string {
   return `error: ${redact((err as any)?.message ?? String(err))}`;
 }
 
-async function sweep(deps: PollDeps, mode: PollMode, kind: SweepKind, window: { from: Date; to: Date }, mapped: number[], budget: LoadBudget = newBudget(), loaded: string[] = []): Promise<SweepSummary> {
+async function sweep(deps: PollDeps, mode: PollMode, kind: SweepKind, window: { from: Date; to: Date }, mapped: number[], budget: LoadBudget = newBudget(), loaded: string[] = [], lateMinutes = DEFAULT_LATE_ORDER_MINUTES): Promise<SweepSummary> {
   const now = deps.now ?? Date.now;
   const started = now();
   const summary: SweepSummary = { kind, ok: false, error: null, hits: 0, actions: {}, unknownStates: [], ingestResults: {} };
@@ -387,6 +400,7 @@ async function sweep(deps: PollDeps, mode: PollMode, kind: SweepKind, window: { 
       hits = (await deps.source.search({ restaurantIds: mapped, from: window.from, to: window.to })).hits;
     } catch (err) {
       run.error = summary.error = failureReason(err);
+      if (err instanceof ZupplerHttpError) summary.retryAfterMs = err.retryAfterMs;
       // ZP: failed sweeps used to reach only zuppler_poll_runs; log the redacted reason so they show in Vercel logs.
       console.error("zuppler poll: sweep failed", JSON.stringify({ kind, error: run.error }));
       await finish();
@@ -433,7 +447,15 @@ async function sweep(deps: PollDeps, mode: PollMode, kind: SweepKind, window: { 
       if (action === "ingest") wouldIngestAt ??= nowIso;
       run.skipped++;
     } else if (acts && mode === "live") {
-      const r = await deps.ingest(h.uuid, { firstSeenVia: "api", detectedVia: kind === "reconcile" ? "reconcile" : "poll" });
+      const r = await deps.ingest(h.uuid, {
+        firstSeenVia: "api",
+        detectedVia: kind === "reconcile" ? "reconcile" : "poll",
+        // ZP3: an order found long after it was placed is stored but not sent. Last seen unpaid = not the kitchen's until then.
+        ...(action === "ingest"
+          ? { lateGuard: { maxAgeMinutes: lateMinutes, notReadyAt: prev?.last_state && !PAID_STATES.has(prev.last_state) && !isCancelState(prev.last_state) ? prev.last_seen_at : null } }
+          : {}),
+      });
+      if (r.heldForReview) summary.heldForReview = (summary.heldForReview ?? 0) + 1;
       budget.loads++;
       loaded.push(h.uuid);
       summary.ingestResults[r.status] = (summary.ingestResults[r.status] ?? 0) + 1;
@@ -548,6 +570,9 @@ export async function latePass(deps: PollDeps, budget: LoadBudget, summary: HotS
  * slow_run does one sweep (live window from the last success minus the
  * overlap, so nothing placed during a skip is lost; reconcile on its usual
  * 15-min rule) and no hot pass - there are no hot orders by definition.
+ *
+ * ZP3: while the search is cooling down after a 429 there are no sweeps, only
+ * ZE1's limited re-reads; then one sweep per run until an hour after it works.
  */
 export async function runPoll(deps: PollDeps, opts: { maxSweeps?: number; budgetMs?: number; gapMs?: number; loadCap?: number; hotDeadlineMs?: number } = {}): Promise<PollSummary> {
   const now = deps.now ?? Date.now;
@@ -589,10 +614,28 @@ export async function runPoll(deps: PollDeps, opts: { maxSweeps?: number; budget
   let lateRan = false;
   const late: HotSummary = { due: 0, read: 0, capped: 0, results: {} };
   const deadline = t0 + (opts.hotDeadlineMs ?? HOT_DEADLINE_MS);
+  let cooldown: SearchCooldown | null = null;
+  const saveCooldown = async (next: SearchCooldown) => {
+    cooldown = next;
+    try {
+      await deps.store.setCooldown?.(next);
+    } catch (err) {
+      console.error("zuppler poll: cooldown not saved -", failureReason(err));
+    }
+  };
   try {
-    const mapped = await deps.store.mappedZupplerIds();
+    // ZP3: a 429 on an earlier run may still be keeping the search off (lib/zuppler-cooldown.ts).
+    cooldown = (await deps.store.getState()).cooldown ?? null;
+    const blocked = searchBlocked(cooldown, t0);
+    if (blocked) {
+      limited = true;
+      console.log(`zuppler poll: search cooling down until ${new Date(cooldown!.blockedUntil!).toISOString()} (${cooldown!.streak} rate-limited run(s) in a row)`);
+    }
+    const mapped = blocked ? [] : await deps.store.mappedZupplerIds();
+    const lateMinutes = blocked ? DEFAULT_LATE_ORDER_MINUTES : (await deps.store.lateOrderMinutes?.()) ?? DEFAULT_LATE_ORDER_MINUTES;
+    const sweepsAllowed = blocked ? 0 : slow || searchRamping(cooldown, t0) ? 1 : maxSweeps;
     let reconciled = false;
-    for (let i = 0; i < (slow ? 1 : maxSweeps); i++) {
+    for (let i = 0; i < sweepsAllowed; i++) {
       if (i > 0) {
         if (now() - t0 + gap > budget) break;
         await sleep(gap);
@@ -600,7 +643,7 @@ export async function runPoll(deps: PollDeps, opts: { maxSweeps?: number; budget
       const state = await deps.store.getState();
       const startedLive = now();
       const loaded: string[] = [];
-      const live = await sweep(deps, mode, "live", liveWindow(startedLive, state.liveHighWater), mapped, loads, loaded);
+      const live = await sweep(deps, mode, "live", liveWindow(startedLive, state.liveHighWater), mapped, loads, loaded, lateMinutes);
       sweeps.push(live);
       if (live.ok) await deps.store.setHighWater(startedLive);
       // ZP2: rate-limited - no reconcile, no more sweeps this run. The next
@@ -614,7 +657,7 @@ export async function runPoll(deps: PollDeps, opts: { maxSweeps?: number; budget
       if (!reconciled && reconcileDue(now(), state.lastReconcileAt)) {
         reconciled = true;
         const startedRec = now();
-        const rec = await sweep(deps, mode, "reconcile", reconcileWindow(startedRec), mapped, loads, loaded);
+        const rec = await sweep(deps, mode, "reconcile", reconcileWindow(startedRec), mapped, loads, loaded, lateMinutes);
         sweeps.push(rec);
         // ZP2: on failure, due again in RECONCILE_RETRY_MS instead of every run.
         lateWanted = rec.ok;
@@ -636,6 +679,18 @@ export async function runPoll(deps: PollDeps, opts: { maxSweeps?: number; budget
         } catch (err) {
           console.error("zuppler poll: hot re-read failed -", failureReason(err));
         }
+      }
+    }
+    // ZP3: saved before the re-reads, so a run that is cut short still leaves the next one waiting.
+    // A run with any 429 in it isn't a recovery, even if its first search worked.
+    if (cooldown) {
+      const hit = sweeps.find(isRateLimited);
+      if (hit) {
+        await saveCooldown(cooldownAfter429(cooldown, hit.retryAfterMs, now(), deps.random));
+        console.warn("zuppler poll: search blocked", JSON.stringify({ until: new Date(cooldown.blockedUntil!).toISOString(), streak: cooldown.streak, retry_after_s: hit.retryAfterMs == null ? null : Math.round(hit.retryAfterMs / 1000) }));
+      } else if ((cooldown.streak > 0 || cooldown.blockedUntil != null) && sweeps.some((s) => s.kind === "live" && s.ok)) {
+        await saveCooldown({ blockedUntil: null, streak: 0, recoveredAt: now() });
+        console.log("zuppler poll: search recovered; one sweep per run for the next hour");
       }
     }
     // ZE1: no search, so re-read what we hold (LIMITED_LOADS_PER_RUN). The kitchen's orders first.
@@ -668,6 +723,7 @@ export async function runPoll(deps: PollDeps, opts: { maxSweeps?: number; budget
     mode,
     quiet,
     sweeps,
+    ...(cooldown ? { search: { state: searchBlocked(cooldown, now()) ? "cooling_down" : searchRamping(cooldown, now()) ? "ramping" : "ok", blockedUntil: cooldown.blockedUntil == null ? null : new Date(cooldown.blockedUntil).toISOString(), streak: cooldown.streak } } : {}),
     ...(mode === "live" ? { hot, ...(lateRan ? { late } : {}), loads: { made: loads.loads, cap: loads.cap, capped: loads.capped } } : {}),
   };
 }

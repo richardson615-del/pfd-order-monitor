@@ -116,6 +116,18 @@ export function advanceReleaseDue(o: { due_time?: string | null; received_at?: s
   return now - due <= ADVANCE_RELEASE_STALE_MS;
 }
 
+/**
+ * Pure: is a released ticket still waiting on its printer worth keeping alive?
+ * Until ADVANCE_RELEASE_STALE_MS past the due time, the same line the release
+ * itself uses. Past it the job is left to the print queue's age rule, so a
+ * printer that comes back days later does not print a meal that is long over.
+ * No readable due time = keep it (any doubt prints).
+ */
+export function releaseStillWanted(dueTime: string | null | undefined, now: number): boolean {
+  const due = ms(dueTime);
+  return !Number.isFinite(due) || now - due <= ADVANCE_RELEASE_STALE_MS;
+}
+
 /** Pure: when a held order goes to the kitchen, or null when it is not held. For the CRM's "Goes to the kitchen at". */
 export function advanceReleaseAt(o: { due_time?: string | null; received_at?: string | null; customer_total?: number | string | null }, baseMinutes: number): string | null {
   const due = ms(o.due_time);

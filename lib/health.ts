@@ -20,6 +20,7 @@ import { collectZupplerStatusHealth } from "./zuppler-api/status-store";
 import { collectRestaurantVolumes, volumeIssues, type RestaurantVolume } from "@/lib/volume-baseline";
 import { dueLabel, isScheduled } from "@/lib/order-display";
 import { STILL_ACTIONABLE_MS } from "@/lib/kiosk";
+import { advanceHoldMinutes, advanceReleaseAt } from "@/lib/advance-order";
 
 export type IssueSeverity = "critical" | "warning";
 
@@ -27,8 +28,8 @@ export interface IssueOrder {
   /**
    * The bridge's orders.id (2026-09-25): what POST /api/crm/orders/:id/actions
    * takes, so the CRM's ticket agent can reprint the order a failed job was
-   * for without matching on order_number. Additive; null only if the join
-   * came back without one.
+   * for without matching on order_number. Additive; null if the join came
+   * back without one, or when a person must decide (no-ticket orders).
    */
   id: string | null;
   order_number: string | null;
@@ -118,10 +119,19 @@ export interface HealthSnapshot {
   unsentEmailJobs: {
     id: string;
     order_number: string | null;
+    restaurant_id?: string | null;
     restaurant_name: string | null;
     queued_at: string;
     send_error: string | null;
+    order_status?: string | null;
+    order?: Omit<IssueOrder, "age_minutes"> | null;
   }[];
+  /**
+   * Live orders at a restaurant with an active printer that have no ticket at
+   * all: no print job, not even a failed one. Already decided by
+   * missingTicketOrders(). Optional: absent raises nothing.
+   */
+  ordersWithoutTicket?: MissingTicketOrder[];
   /** App alerts owed to a tablet that never reached one. */
   undeliveredAppAlerts: {
     id: string;
@@ -378,23 +388,26 @@ export function evaluateHealth(
   // email IS the ticket: no queued job waits on a printer that might come
   // back, and nobody at the restaurant sees anything at all. It is the exact
   // equivalent of a printer being offline mid-service.
-  const unsent = snap.unsentEmailJobs.filter((j) => {
+  //
+  // One finding per order. They used to share one key, so a single old unsent
+  // email kept that alert open and every later failure joined it unannounced.
+  // Judged like a paper ticket: a finished or cancelled order, or one queued
+  // more than jobStaleHours ago, is history. That is also what keeps rows from
+  // before this change from all being announced at once.
+  for (const j of snap.unsentEmailJobs) {
+    if (j.order_status === "completed" || j.order_status === "cancelled") continue;
     const mins = minutesSince(j.queued_at, now);
-    return mins !== null && mins >= thresholds.emailUnsentMinutes;
-  });
-  if (unsent.length) {
-    const oldest = unsent.reduce((a, b) =>
-      new Date(a.queued_at) <= new Date(b.queued_at) ? a : b
-    );
-    const reason = unsent.find((j) => j.send_error)?.send_error;
+    if (mins === null || mins < thresholds.emailUnsentMinutes || mins > thresholds.jobStaleHours * 60) continue;
     issues.push({
-      key: "email_send_failed",
+      key: `email_send_failed:${j.order?.id ?? j.id}`,
+      restaurant_id: j.restaurant_id ?? null,
       severity: "critical",
-      title: `${unsent.length} ticket(s) not emailed to the restaurant`,
+      title: `Ticket not emailed to the restaurant: order ${j.order_number ?? "?"} at ${where(j.restaurant_name)}`,
       detail:
-        `Order ${oldest.order_number ?? oldest.id} for ${oldest.restaurant_name ?? "unknown"} has been waiting ${ago(minutesSince(oldest.queued_at, now))} and never sent. ` +
+        `Order ${j.order_number ?? j.id} for ${where(j.restaurant_name)} was queued ${ago(mins)} and never sent. ` +
         `This restaurant prints by email - nobody there has seen this order.` +
-        (reason ? ` Last error: ${reason}` : ""),
+        (j.send_error ? ` Last error: ${j.send_error}` : ""),
+      order: issueOrder(j.order, now),
     });
   }
 
@@ -720,6 +733,23 @@ export function evaluateHealth(
     }
   }
 
+  // --- orders with no ticket at all ---
+  // Under job_failed's prefix on purpose: to everyone downstream (the CRM's
+  // tech ticket, the tablet's own alert list) this is "the order did not
+  // print", and a new prefix would reach neither. The order's id is left out
+  // on purpose: the CRM reprints a job_failed order by itself when it has the
+  // id, and here a person decides, so this can never lead to a second ticket.
+  for (const o of snap.ordersWithoutTicket ?? []) {
+    issues.push({
+      key: `job_failed:no-ticket-${o.id}`,
+      restaurant_id: o.restaurant_id,
+      severity: "critical",
+      title: `Ticket never sent to the printer: order ${o.order_number ?? "?"}`,
+      detail: `${where(o.restaurant_name)} - due at the printer ${ago(minutesSince(o.kitchen_at, now))}, but no print job exists. It will not print by itself: reprint the order and call the kitchen.`,
+      order: issueOrder(o.order && { ...o.order, id: null }, now),
+    });
+  }
+
   // --- tickets that gave up ---
   for (const j of snap.failedJobs) {
     if (!printJobActionable(j, now, thresholds.jobStaleHours)) continue;
@@ -758,6 +788,98 @@ export function printJobActionable(
   if (/^(order cancelled|bench printer retired)/i.test((j.error ?? "").trim())) return false;
   const mins = minutesSince(j.order?.received_at ?? j.queued_at ?? null, now);
   return mins === null || mins <= staleHours * 60;
+}
+
+/** Long enough for an ingest that is still working (footer, a retry) to have queued its job. */
+const MISSING_TICKET_GRACE_MS = 2 * 60_000;
+/** Past this long after it should have printed, a reprint is no use to the kitchen. */
+const MISSING_TICKET_WINDOW_MS = 2 * 60 * 60_000;
+
+export interface MissingTicketOrder {
+  id: string;
+  order_number: string | null;
+  restaurant_id: string;
+  restaurant_name: string | null;
+  /** When the ticket should have been queued: arrival, or an advance order's release. */
+  kitchen_at: string;
+  order?: Omit<IssueOrder, "age_minutes"> | null;
+}
+
+/**
+ * Pure: which of these orders should have a print job by now and have none.
+ * It only reads and reports; nothing is queued from here.
+ *
+ * Quiet for: a test, cancelled, completed or printed order; an email
+ * restaurant; a restaurant with no active printer; an order the printer was
+ * registered after; and an advance order still held for its release.
+ */
+export function missingTicketOrders(
+  orders: readonly any[],
+  restaurants: readonly { id: string; name: string; print_method?: string | null }[],
+  devices: readonly { restaurant_id: string | null; is_active: boolean; created_at?: string | null }[],
+  nowMs: number,
+  holdMinutes: number
+): MissingTicketOrder[] {
+  const at = (iso: unknown) => {
+    const t = iso ? Date.parse(String(iso)) : NaN;
+    return Number.isFinite(t) ? t : 0;
+  };
+  const byId = new Map(restaurants.map((r) => [r.id, r]));
+  /** Restaurant -> when its longest-standing active printer was registered. */
+  const printerSince = new Map<string, number>();
+  for (const d of devices) {
+    if (!d.is_active || !d.restaurant_id) continue;
+    printerSince.set(d.restaurant_id, Math.min(printerSince.get(d.restaurant_id) ?? Infinity, at(d.created_at)));
+  }
+
+  const out: MissingTicketOrder[] = [];
+  for (const o of orders) {
+    if (o.source === "test" || /^TEST-/i.test(o.order_number ?? "")) continue;
+    if (o.status === "cancelled" || o.status === "completed" || o.cancelled_at || o.completed_at || o.printed_at) continue;
+    const r = byId.get(o.restaurant_id);
+    const since = printerSince.get(o.restaurant_id);
+    if (!r || r.print_method === "email" || since === undefined) continue;
+    // The rule ordersAlreadySent() uses: a tablet push row is not a ticket.
+    if ((o.print_jobs ?? []).some((j: any) => j.device_id != null || j.delivery === "email")) continue;
+
+    // created_at too: a recovered or ezCater order is written well after it was placed.
+    let kitchenAt = Math.max(at(o.received_at), at(o.created_at));
+    const heldUntil = at(o.kitchen_hold_until);
+    // ezCater orders are never held; they are written when it is time.
+    const releaseAt = o.source === "ezcater" ? 0 : at(advanceReleaseAt(o, holdMinutes));
+    if (heldUntil) {
+      if (heldUntil > nowMs || releaseAt > nowMs) continue;
+      kitchenAt = Math.max(kitchenAt, heldUntil, releaseAt);
+    } else {
+      // Not held: released on time, or (release still ahead) sent early by
+      // dispatch, whose press is the order's last write.
+      kitchenAt = Math.max(kitchenAt, releaseAt > nowMs ? at(o.updated_at) : releaseAt);
+    }
+    const waited = nowMs - kitchenAt;
+    if (waited < MISSING_TICKET_GRACE_MS || waited > MISSING_TICKET_WINDOW_MS || kitchenAt < since) continue;
+    out.push({
+      id: o.id,
+      order_number: o.order_number ?? null,
+      restaurant_id: o.restaurant_id,
+      restaurant_name: r.name ?? null,
+      kitchen_at: new Date(kitchenAt).toISOString(),
+      order: orderShape(o, null),
+    });
+  }
+  return out;
+}
+
+/** The order fields a ticket issue carries, from an `orders` row. */
+function orderShape(o: any, queuedBy: string | null): Omit<IssueOrder, "age_minutes"> | null {
+  if (!o) return null;
+  return {
+    id: o.id ?? null,
+    order_number: o.order_number ?? null,
+    received_at: o.received_at ?? null,
+    customer_name: o.customer_name ?? null,
+    total: o.customer_total != null ? Number(o.customer_total) : null,
+    queued_by: queuedBy,
+  };
 }
 
 /** The order behind a ticket issue, with its age worked out now rather than left to the reader. */
@@ -833,6 +955,33 @@ export function splitRefusals(
   return { recentRejectedArrived: arrived, recentRejectedMissing: missing.map((m) => m.id) };
 }
 
+/** Print jobs older than this are never read: nothing about them can still be acted on (jobStaleHours is shorter). */
+const JOB_WINDOW_MS = 48 * 60 * 60 * 1000;
+/** The API returns at most this many rows per request, silently. */
+const PAGE_ROWS = 1000;
+const MAX_PAGES = 5;
+
+/**
+ * Reads every row of a newest-first query, a page at a time. Without it a
+ * backlog past the row cap silently hid whatever fell outside it. Stops at
+ * MAX_PAGES, dropping the oldest. A failed read is logged and returns what was
+ * read so far.
+ */
+export async function readPages(what: string, page: (from: number, to: number) => PromiseLike<{ data: any; error: any }>): Promise<any[]> {
+  const rows: any[] = [];
+  for (let n = 0; n < MAX_PAGES; n++) {
+    const { data, error } = await page(n * PAGE_ROWS, (n + 1) * PAGE_ROWS - 1);
+    if (error) {
+      console.error(`health: cannot read ${what} -`, error.message);
+      return rows;
+    }
+    rows.push(...(data ?? []));
+    if ((data ?? []).length < PAGE_ROWS) return rows;
+  }
+  console.error(`health: more than ${MAX_PAGES * PAGE_ROWS} ${what}; the oldest were not checked`);
+  return rows;
+}
+
 /** Reads the current state of the pipeline for evaluateHealth(). */
 export async function collectSnapshot(): Promise<HealthSnapshot> {
   const startedAt = Date.now();
@@ -849,18 +998,40 @@ export async function collectSnapshot(): Promise<HealthSnapshot> {
 async function collectSnapshotInner(): Promise<HealthSnapshot> {
   const admin = supabaseAdmin();
 
-  const [devicesRes, inboxesRes, restaurantsRes, jobsRes] = await Promise.all([
-    admin.from("print_devices").select("id, name, is_active, last_seen_at, restaurant_id, printer_name, printer_status, printer_status_at"),
+  const nowMs = Date.now();
+  const jobSince = new Date(nowMs - JOB_WINDOW_MS).toISOString();
+
+  const [devicesRes, inboxesRes, restaurantsRes, allJobs, unticketed] = await Promise.all([
+    admin.from("print_devices").select("id, name, is_active, last_seen_at, restaurant_id, printer_name, printer_status, printer_status_at, created_at"),
     admin.from("monitored_inboxes").select("id, email_address, is_active, gmail_refresh_token, gmail_last_poll_at, restaurant_id"),
     admin.from("restaurants").select("id, name, is_active, zuppler_restaurant_id, printer_expected, print_method, app_expected"),
-    admin
+    readPages("open print jobs", (from, to) => admin
       .from("print_jobs")
       // held (out of paper, cover open) is pending too: the printer is
       // waiting for a person, and after jobPendingMinutes that person is
       // the office. expired is deliberately NOT here - an order too old to
       // print is not a fault and never becomes a ticket.
       .select("id, status, attempts, queued_at, error, delivery, queued_by, orders(id, order_number, restaurant_id, received_at, customer_name, customer_total)")
-      .in("status", ["queued", "claimed", "held", "failed"]),
+      .in("status", ["queued", "claimed", "held", "failed"])
+      .gte("queued_at", jobSince)
+      .order("queued_at", { ascending: false })
+      .order("id")
+      .range(from, to)),
+    // Unprinted live orders, for missingTicketOrders(). updated_at moves when
+    // an order is written and again when a held one is released, so it finds
+    // both; received_at is there for its index (an advance order may have been
+    // placed days ago).
+    readPages("unprinted orders", (from, to) => admin
+      .from("orders")
+      .select("id, order_number, source, status, restaurant_id, received_at, created_at, updated_at, due_time, kitchen_hold_until, printed_at, cancelled_at, completed_at, customer_name, customer_total, print_jobs(device_id, delivery)")
+      .gte("received_at", new Date(nowMs - 14 * 86_400_000).toISOString())
+      .gte("updated_at", new Date(nowMs - MISSING_TICKET_WINDOW_MS).toISOString())
+      .is("printed_at", null)
+      .not("status", "in", "(cancelled,completed)")
+      .neq("source", "test")
+      .order("received_at", { ascending: false })
+      .order("id")
+      .range(from, to)),
   ]);
 
   // Which restaurants actually have a printer, resolved once and used twice:
@@ -929,22 +1100,27 @@ async function collectSnapshotInner(): Promise<HealthSnapshot> {
   );
   const restaurantVolumes = await collectRestaurantVolumes(admin, restaurantNames);
 
-  // Recent window only: a historic gap that has been explained should not
-  // keep warning, and the tripwire exists to catch NEW capture failures.
-  const { data: unsentRows } = await admin
+  // Recent window only, newest first. This was "the 50 oldest, ever", so fifty
+  // forgotten rows would have hidden every new failure.
+  const unsentRows = await readPages("unsent ticket emails", (from, to) => admin
     .from("print_jobs")
-    .select("id, queued_at, send_error, orders(order_number, restaurants(name))")
+    .select("id, queued_at, send_error, queued_by, orders(id, order_number, status, restaurant_id, received_at, customer_name, customer_total, restaurants(name))")
     .eq("delivery", "email")
     .is("sent_at", null)
     .neq("status", "failed_acknowledged")
-    .order("queued_at", { ascending: true })
-    .limit(50);
-  const unsentEmailJobs = (unsentRows ?? []).map((j: any) => ({
+    .gte("queued_at", jobSince)
+    .order("queued_at", { ascending: false })
+    .order("id")
+    .range(from, to));
+  const unsentEmailJobs = unsentRows.map((j: any) => ({
     id: j.id,
     order_number: j.orders?.order_number ?? null,
+    restaurant_id: j.orders?.restaurant_id ?? null,
     restaurant_name: j.orders?.restaurants?.name ?? null,
     queued_at: j.queued_at,
     send_error: j.send_error ?? null,
+    order_status: j.orders?.status ?? null,
+    order: orderShape(j.orders, j.queued_by ?? null),
   }));
 
   // App alerts that never reached a device. Recent window only, for the same
@@ -975,6 +1151,8 @@ async function collectSnapshotInner(): Promise<HealthSnapshot> {
     received_at: j.orders?.received_at ?? null,
   }));
 
+  // Recent window only: a historic gap that has been explained should not
+  // keep warning, and the tripwire exists to catch NEW capture failures.
   const varianceSince = new Date(Date.now() - 7 * 86_400_000).toISOString();
   const { data: unreconciled } = await admin
     .from("orders")
@@ -1156,22 +1334,12 @@ async function collectSnapshotInner(): Promise<HealthSnapshot> {
     }
   }
 
-  const allJobs = jobsRes.data ?? [];
   const jobShape = (j: any) => ({
     id: j.id,
     order_number: j.orders?.order_number ?? null,
     restaurant_id: j.orders?.restaurant_id ?? null,
     restaurant_name: nameOf(j.orders?.restaurant_id ?? null),
-    order: j.orders
-      ? {
-          id: j.orders.id ?? null,
-          order_number: j.orders.order_number ?? null,
-          received_at: j.orders.received_at ?? null,
-          customer_name: j.orders.customer_name ?? null,
-          total: typeof j.orders.customer_total === "number" ? j.orders.customer_total : j.orders.customer_total != null ? Number(j.orders.customer_total) : null,
-          queued_by: j.queued_by ?? null,
-        }
-      : null,
+    order: orderShape(j.orders, j.queued_by ?? null),
   });
   // Paper only. These two checks say "ticket not printed" and "ticket failed
   // to print", which is not what an app row means - and an app alert nobody
@@ -1189,6 +1357,7 @@ async function collectSnapshotInner(): Promise<HealthSnapshot> {
     zupplerApi,
     zupplerStatus,
     unsentEmailJobs,
+    ordersWithoutTicket: missingTicketOrders(unticketed, restaurants, devicesRes.data ?? [], nowMs, advanceHoldMinutes()),
     undeliveredAppAlerts,
     unreconciledOrders,
     webhook,

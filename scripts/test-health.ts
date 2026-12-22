@@ -299,21 +299,24 @@ console.log("email delivery leg:");
   const job = (over: Partial<any> = {}) => ({
     id: "j1", order_number: "134d542b", restaurant_name: "Greek Style Gyro",
     queued_at: minsAgo(DEFAULT_THRESHOLDS.emailUnsentMinutes + 1),
-    send_error: null, ...over,
+    send_error: null, restaurant_id: "r7", order_status: "new",
+    order: { id: "o1", order_number: "134d542b", received_at: minsAgo(6), customer_name: "Ann", total: 20, queued_by: null }, ...over,
   });
+  const emailKeys = (jobs: any[], at = NOW) =>
+    evaluateHealth({ ...healthy, unsentEmailJobs: jobs }, at).map((i) => i.key).filter((k) => k.startsWith("email_send_failed"));
 
   test("an email ticket that never sent is CRITICAL", () => {
     // For an AEM restaurant the email IS the ticket - no queued job waits on
     // a printer that might come back, and nobody there sees anything.
     const s2 = { ...healthy, unsentEmailJobs: [job()] };
-    const i = evaluateHealth(s2, NOW).find(x => x.key === "email_send_failed");
+    const i = evaluateHealth(s2, NOW).find(x => x.key === "email_send_failed:o1");
     assert.ok(i, "must be raised");
     assert.equal(i!.severity, "critical", "this pages, like a printer going offline");
   });
 
   test("it names the order, the restaurant, and how long", () => {
     const i = evaluateHealth({ ...healthy, unsentEmailJobs: [job()] }, NOW)
-      .find(x => x.key === "email_send_failed")!;
+      .find(x => x.key === "email_send_failed:o1")!;
     assert.match(i.detail, /134d542b/);
     assert.match(i.detail, /Greek Style Gyro/);
     assert.match(i.detail, /nobody there has seen this order/);
@@ -321,31 +324,43 @@ console.log("email delivery leg:");
 
   test("a send error is surfaced when there is one", () => {
     const i = evaluateHealth({ ...healthy, unsentEmailJobs: [job({ send_error: "invalid_grant" })] }, NOW)
-      .find(x => x.key === "email_send_failed")!;
+      .find(x => x.key === "email_send_failed:o1")!;
     assert.match(i.detail, /invalid_grant/);
   });
 
   test("a just-queued email is NOT flagged", () => {
     // The send is synchronous with ingest; a few seconds is normal.
     const s2 = { ...healthy, unsentEmailJobs: [job({ queued_at: minsAgo(1) })] };
-    assert.equal(evaluateHealth(s2, NOW).find(x => x.key === "email_send_failed"), undefined);
+    assert.equal(evaluateHealth(s2, NOW).find(x => x.key === "email_send_failed:o1"), undefined);
   });
 
   test("the threshold boundary is not off by one", () => {
     const under = { ...healthy, unsentEmailJobs: [job({ queued_at: minsAgo(DEFAULT_THRESHOLDS.emailUnsentMinutes - 1) })] };
     const over  = { ...healthy, unsentEmailJobs: [job({ queued_at: minsAgo(DEFAULT_THRESHOLDS.emailUnsentMinutes) })] };
-    assert.equal(evaluateHealth(under, NOW).find(x => x.key === "email_send_failed"), undefined);
-    assert.ok(evaluateHealth(over, NOW).find(x => x.key === "email_send_failed"));
+    assert.equal(evaluateHealth(under, NOW).find(x => x.key === "email_send_failed:o1"), undefined);
+    assert.ok(evaluateHealth(over, NOW).find(x => x.key === "email_send_failed:o1"));
   });
 
-  test("it reports the OLDEST unsent, not the first in the list", () => {
-    const s2 = { ...healthy, unsentEmailJobs: [
-      job({ id: "recent", order_number: "newer", queued_at: minsAgo(10) }),
-      job({ id: "old", order_number: "older", queued_at: minsAgo(90) }),
-    ]};
-    const i = evaluateHealth(s2, NOW).find(x => x.key === "email_send_failed")!;
-    assert.match(i.title, /2 ticket/);
-    assert.match(i.detail, /older/, "the longest-waiting order is the one to name");
+  test("each order is its own alert: an old unsent email never hides a new one", () => {
+    const old = job({ id: "j-old", order: { id: "o-old" }, order_number: "older", queued_at: minsAgo(90) });
+    const recent = job({ id: "j-new", order: { id: "o-new" }, order_number: "newer", queued_at: minsAgo(10) });
+    assert.deepEqual(emailKeys([old]), ["email_send_failed:o-old"]);
+    assert.deepEqual(emailKeys([recent, old]).sort(), ["email_send_failed:o-new", "email_send_failed:o-old"]);
+    const i = evaluateHealth({ ...healthy, unsentEmailJobs: [recent, old] }, NOW).find((x) => x.key === "email_send_failed:o-new")!;
+    assert.match(i.title, /newer/);
+    assert.equal(i.restaurant_id, "r7");
+    // No order behind the job (a failed join): the job's own id keeps it distinct.
+    assert.deepEqual(emailKeys([job({ order: null })]), ["email_send_failed:j1"]);
+  });
+
+  test("first deploy: rows already in the table from before are not all announced", () => {
+    const h = DEFAULT_THRESHOLDS.jobStaleHours;
+    const backlog = Array.from({ length: 50 }, (_, n) => job({ id: `b${n}`, order: { id: `b${n}` }, queued_at: minsAgo(h * 60 + 1 + n * 500) }));
+    assert.deepEqual(emailKeys(backlog), [], "older than a day");
+    assert.deepEqual(emailKeys([job({ order_status: "completed" }), job({ order_status: "cancelled" })]), [], "finished orders");
+    assert.deepEqual(emailKeys([job({ queued_at: minsAgo(h * 60) })]), ["email_send_failed:o1"], "a day old exactly still counts");
+    // An advance order placed days ago is judged by when its email was owed.
+    assert.deepEqual(emailKeys([job({ order: { id: "o1", received_at: minsAgo(5 * 24 * 60) } })]), ["email_send_failed:o1"]);
   });
 
   test("an email restaurant never trips the no-printer warning", async () => {
@@ -358,7 +373,7 @@ console.log("email delivery leg:");
   test("a critical email failure DOES produce a text", async () => {
     const { composeSmsAlert } = await import("@/lib/alerts");
     const i = evaluateHealth({ ...healthy, unsentEmailJobs: [job()] }, NOW)
-      .find(x => x.key === "email_send_failed")!;
+      .find(x => x.key === "email_send_failed:o1")!;
     assert.ok(composeSmsAlert([i]), "criticals must reach a phone");
   });
 }

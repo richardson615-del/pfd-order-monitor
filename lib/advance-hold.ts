@@ -1,5 +1,5 @@
 import { supabaseAdmin } from "./supabase-server";
-import { ADVANCE_RELEASE_QUEUED_BY, ADVANCE_RELEASE_STALE_MS, advanceHoldMinutes, advanceReleaseDue, maxAdvanceWindowMinutes } from "./advance-order";
+import { ADVANCE_RELEASE_QUEUED_BY, ADVANCE_RELEASE_STALE_MS, advanceHoldMinutes, advanceReleaseDue, maxAdvanceWindowMinutes, releaseStillWanted } from "./advance-order";
 import { emailSkipReason } from "./email-routing";
 
 export * from "./advance-order";
@@ -33,9 +33,18 @@ export async function releaseAdvanceOrders(now: number = Date.now(), windowMinut
   const nowIso = new Date(now).toISOString();
 
   // Released jobs still waiting for their printer keep their "asked for just now" stamp, so the age rule never expires them.
+  // By prefix: the sweep writes "advance_release", dispatch's Send to kitchen "advance_release:crm:<actor>".
   try {
-    const { data: waiting } = await admin.from("print_jobs").select("id").eq("queued_by", ADVANCE_RELEASE_QUEUED_BY).in("status", ["queued", "held"]).limit(200);
-    if (waiting?.length) {
+    const { data, error: readError } = await admin
+      .from("print_jobs")
+      .select("id, orders(due_time)")
+      .like("queued_by", `${ADVANCE_RELEASE_QUEUED_BY}%`)
+      .in("status", ["queued", "held"])
+      .order("queued_at", { ascending: false })
+      .limit(200);
+    if (readError) throw new Error(readError.message);
+    const waiting = (data ?? []).filter((j: any) => releaseStillWanted(j.orders?.due_time, now));
+    if (waiting.length) {
       const { error } = await admin
         .from("print_jobs")
         .update({ manual_reprint_at: nowIso })

@@ -285,7 +285,7 @@ test("a revealed password is never logged", () => {
  * default "grant everything to anon and authenticated". Reading the SQL is how
  * 027 passed for months while doing nothing.
  */
-const GRANTS = "083_client_secret_grants.sql";
+const GRANTS = "084_client_secret_grants.sql";
 const FOUR = ["restaurant_users", "print_devices", "print_jobs", "monitored_inboxes"];
 const USER = "00000000-0000-4000-8000-0000000000a1";
 const MINE = "11111111-1111-4111-8111-111111111111";
@@ -356,7 +356,7 @@ async function effectivePrivileges() {
       insert into orders (restaurant_id, order_number, source) values ('${MINE}', '1', 'test'), ('${OTHER}', '2', 'test');
     `);
 
-    await check("before 083 a tablet session could read the password, a device key and a mailbox token", async () => {
+    await check("before 084 a tablet session could read the password, a device key and a mailbox token", async () => {
       assert.deepEqual(await as("authenticated", "select password_current from restaurant_users"), [{ password_current: "fake-password" }], "027's column revoke did nothing");
       assert.deepEqual(await as("authenticated", "select device_key from print_devices"), [{ device_key: "fake-key" }]);
       assert.deepEqual(await as("authenticated", "select gmail_refresh_token from monitored_inboxes"), [{ gmail_refresh_token: "fake-token" }]);
@@ -400,11 +400,11 @@ async function effectivePrivileges() {
       assert.deepEqual(await rows("select table_name from information_schema.views where table_schema = 'public'"), []);
     });
 
-    await check("083 refuses to pass when something still exposes a secret; its rollback restores the old access", async () => {
+    await check("084 refuses to pass when something still exposes a secret; its rollback restores the old access", async () => {
       await client.query("begin");
-      // A grant made through another role, which 083's revoke cannot remove.
+      // A grant made through another role, which 084's revoke cannot remove.
       await client.query("create role other nologin; grant select (device_key) on print_devices to other; grant other to anon");
-      await assert.rejects(client.query(src(`db/migrations/${GRANTS}`)), /083: anon can still read print_devices\.device_key/);
+      await assert.rejects(client.query(src(`db/migrations/${GRANTS}`)), /084: anon can still read print_devices\.device_key/);
       await client.query("rollback");
       const rollback = src(`db/migrations/${GRANTS}`).match(/^--\s+(grant select on table restaurant_users,[\s\S]*?;)/m)![1]!.replace(/\n--/g, "\n");
       await client.query("begin");

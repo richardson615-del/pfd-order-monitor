@@ -1,5 +1,5 @@
 -- ============================================================================
--- Migration 083: stored passwords, device keys and mailbox tokens are not
+-- Migration 084: stored passwords, device keys and mailbox tokens are not
 -- readable with a restaurant's session
 -- ============================================================================
 --
@@ -69,21 +69,21 @@ begin
          and has_column_privilege(r, k.oid, a.attnum, 'SELECT')
     loop
       if not (r = 'authenticated' and c.relname = 'restaurant_users' and c.attname in ('restaurant_id', 'auth_user_id')) then
-        raise exception '083: % can still read %.%', r, c.relname, c.attname;
+        raise exception '084: % can still read %.%', r, c.relname, c.attname;
       end if;
     end loop;
   end loop;
   if not (has_column_privilege('authenticated', 'restaurant_users', 'restaurant_id', 'SELECT')
       and has_column_privilege('authenticated', 'restaurant_users', 'auth_user_id', 'SELECT')) then
-    raise exception '083: authenticated cannot read restaurant_users.restaurant_id / auth_user_id; every tablet would lose its restaurant';
+    raise exception '084: authenticated cannot read restaurant_users.restaurant_id / auth_user_id; every tablet would lose its restaurant';
   end if;
 end $$;
 
 comment on column restaurant_users.password_current is
-  'The tablet password in plain text, so the CRM can show it again rather than forcing a reset. Service role only: anon and authenticated hold no SELECT on this table except restaurant_id and auth_user_id (migration 083; 027''s column revoke had no effect). RLS alone does NOT protect it, because restaurant_users has a select policy that admits restaurant members. Never used for PFD staff or admin accounts.';
+  'The tablet password in plain text, so the CRM can show it again rather than forcing a reset. Service role only: anon and authenticated hold no SELECT on this table except restaurant_id and auth_user_id (migration 084; 027''s column revoke had no effect). RLS alone does NOT protect it, because restaurant_users has a select policy that admits restaurant members. Never used for PFD staff or admin accounts.';
 comment on table print_devices is
-  'Service role only since migration 083: device_key is a credential. A client-read column needs a grant in a new migration.';
+  'Service role only since migration 084: device_key is a credential. A client-read column needs a grant in a new migration.';
 comment on table print_jobs is
-  'Service role only since migration 083: document can hold a printed login. A client-read column needs a grant in a new migration.';
+  'Service role only since migration 084: document can hold a printed login. A client-read column needs a grant in a new migration.';
 comment on table monitored_inboxes is
-  'Service role only since migration 083: it holds mailbox tokens. A client-read column needs a grant in a new migration.';
+  'Service role only since migration 084: it holds mailbox tokens. A client-read column needs a grant in a new migration.';

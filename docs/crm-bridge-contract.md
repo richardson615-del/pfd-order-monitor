@@ -1449,6 +1449,19 @@ label the channel "DoorDash".
 - The CRM's payout engine does not pay these out until a payout rule is
   set (`unsupported_source`).
 
+**Remakes (migration 084, 2026-12-27, CRM Ticket #5145).** The same POST with
+`source: "remake"`: food the restaurant makes again for free.
+- `external_id` is `remake:<the CRM's remakes.id>`; `order_number` is
+  `R-<original>`. `payment` must be `{ "type": "remake", "status": "paid" }`,
+  and every price and money field must be `0`, else 400 `remake_not_free`.
+- It prints, shows on the tablet, emails and raises the unaccepted alarm like
+  any order. The ticket leads with `*** REMAKE - NO CHARGE ***` and the money
+  line is `REMAKE - DO NOT COLLECT`.
+- It is on `GET /api/crm/orders` (the day's list) and **never** on
+  `accounting/orders` or `customers/orders`, in the restaurant's sales,
+  history count or score, or sent to its POS.
+- `cancel` accepts it. A bridge older than this answers 400 `invalid_source`.
+
 ### Customer details changed (ED3, 2026-11-28, migration 069)
 
 Dispatch fixed a wrong name, phone, drop-off address or delivery directions

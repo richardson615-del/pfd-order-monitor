@@ -25,8 +25,9 @@ export interface CanonicalOrderInput {
    *  042) is an order a dispatcher took in the CRM and posted here (O1).
    *  "ezcater" (migration 050) is a stored ezCater order promoted into the
    *  kitchen by lib/ezcater-promote.ts. "ubereats" (migration 053) is an
-   *  Uber Eats Marketplace order the CRM relays through POST /api/crm/orders. */
-  source: "email" | "zuppler" | "test" | "phone" | "ezcater" | "ubereats" | "doordash";
+   *  Uber Eats Marketplace order the CRM relays through POST /api/crm/orders.
+   *  "remake" (migration 084) is food made again for free (lib/order-source.ts). */
+  source: "email" | "zuppler" | "test" | "phone" | "ezcater" | "ubereats" | "doordash" | "remake";
   /** The source system's own id (Gmail message id, Zuppler order uuid, the
    *  CRM's phone_orders id). With `source`, the idempotency key. */
   externalId: string;

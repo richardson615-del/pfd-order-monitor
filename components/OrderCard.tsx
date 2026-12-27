@@ -9,6 +9,7 @@ import { displayOrderNo } from "@/lib/order-label";
 import { centsLabel, restaurantSaleCents } from "@/lib/sales";
 import CustomerChangedBanner from "./CustomerChangedBanner";
 import OrderChangedBanner from "./OrderChangedBanner";
+import { isRemakeOrder } from "@/lib/order-source";
 
 /**
  * One order in the kitchen list.
@@ -146,6 +147,7 @@ export default function OrderCard({
               </div>
             ))}
             {order.source === "test" && <span className="card-test">Test — do not make</span>}
+            {isRemakeOrder(order) && <span className="card-remake">Remake — no charge</span>}
           </div>
         )}
       </Link>

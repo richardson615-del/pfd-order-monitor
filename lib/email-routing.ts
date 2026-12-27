@@ -22,9 +22,9 @@ export const EMAIL_SKIP_TEXT: Record<EmailSkipReason, string> = {
   not_crm_order: "Skipped — this restaurant's PC email is for CRM orders only",
 };
 
-/** An order placed in the CRM: a phone order, or a test order (the CRM's "send a test" is how the PC is checked). */
+/** An order placed in the CRM: a phone order, a remake, or a test order (the CRM's "send a test" is how the PC is checked). */
 export function isCrmOrder(order: { source?: string | null; order_number?: string | null }): boolean {
-  if (order.source === "phone" || order.source === "test") return true;
+  if (order.source === "phone" || order.source === "test" || order.source === "remake") return true;
   return /^P-/i.test((order.order_number ?? "").trim()) && order.source !== "zuppler" && order.source !== "email";
 }
 

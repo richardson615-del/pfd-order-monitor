@@ -218,6 +218,8 @@ export async function collectRestaurantVolumes(
         .select("restaurant_id, received_at")
         .gte("received_at", baselineStart.toISOString())
         .neq("source", "test")
+        // A remake is free food, not a sale (lib/order-source.ts).
+        .neq("source", "remake")
         .order("received_at", { ascending: true })
         .range(page * PAGE, page * PAGE + PAGE - 1);
       if (error) {

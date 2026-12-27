@@ -4,6 +4,7 @@ import { timeLabel } from "@/lib/local-day";
 import { prepTimeLabel } from "@/lib/countdown";
 import { displayOrderNo } from "@/lib/order-label";
 import { centsLabel, restaurantSaleCents } from "@/lib/sales";
+import { isRemakeOrder } from "@/lib/order-source";
 
 /**
  * One row in Completed, or under a day in Past week.
@@ -53,7 +54,7 @@ export default function CompletedRow({
         <span className="done-name">{order.customer_name || "Customer"}</span>
         <span className="done-kind">
           {order.order_type === "delivery" ? "Delivery" : "Pickup"}
-          {order.source === "test" ? " · Test" : ""}
+          {order.source === "test" ? " · Test" : isRemakeOrder(order) ? " · Remake" : ""}
         </span>
       </span>
       {/* RS2: the restaurant's own sale, not what the customer paid. */}

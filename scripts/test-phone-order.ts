@@ -24,6 +24,12 @@ import {
   type PhoneOrder,
 } from "../lib/phone-order";
 import { moneyVariance } from "../lib/canonical";
+import { countsAsSale } from "../lib/order-source";
+import { countsForHistory } from "../lib/history";
+import { countsForScore } from "../lib/scoreboard";
+import { shouldPushToPos } from "../lib/pos/order";
+import { cancelRefusal } from "../lib/crm-orders";
+import { emailSkipReason } from "../lib/email-routing";
 import { TENDER_LINE_RE, buildTicket, toEposPrintXml, toPlainText } from "../lib/ticket";
 
 let passed = 0;
@@ -95,7 +101,7 @@ test("either id is accepted: restaurant_id or crm_restaurant_id, resolved by the
   bad({ restaurant_id: undefined }, "restaurant_required");
 });
 
-test("source must be 'phone', 'ubereats' or 'doordash' - this route is not a second Zuppler webhook", () => {
+test("source must be 'phone', 'ubereats', 'doordash' or 'remake' - this route is not a second Zuppler webhook", () => {
   bad({ source: "zuppler" }, "invalid_source");
   bad({ source: "ezcater" }, "invalid_source");
   bad({ source: undefined }, "invalid_source");
@@ -401,7 +407,7 @@ test("the route answers 200 on an honest retry, 409 on a changed payload or a ta
 
 test("ingestOrder treats a phone repeat as a repeat, not a Zuppler-style amendment", () => {
   const canonical = src("lib/canonical.ts");
-  assert.ok(canonical.includes('source: "email" | "zuppler" | "test" | "phone" | "ezcater" | "ubereats" | "doordash"'));
+  assert.ok(canonical.includes('source: "email" | "zuppler" | "test" | "phone" | "ezcater" | "ubereats" | "doordash" | "remake"'));
   assert.ok(canonical.includes('if (input.source !== "zuppler") {'), "only Zuppler amends");
   assert.ok(canonical.includes("surcharge: input.surcharge ?? null"), "the surcharge is written");
 });
@@ -450,6 +456,65 @@ test("the tablet's ticket body shows payment_type as stored, so it reads the sam
   assert.ok(body.includes("cateringText(order.source, order.payment_type)"));
   assert.ok(body.includes("{paymentType}"));
   assert.equal(cateringText("phone", "CASH DUE $42.10"), "CASH DUE $42.10");
+});
+
+console.log("a remake the CRM sends (Ticket #5145):");
+
+const free = { subtotal: 0, tax: 0, delivery_fee: 0, service_fee: 0, tip: 0, discount: 0, surcharge: 0, total: 0 };
+const remake = (over: Record<string, unknown> = {}) =>
+  body({
+    source: "remake",
+    external_id: "remake:0b1c",
+    order_number: "R-75",
+    items: [{ name: "Chicken Bowl", price: 0, qty: 2, modifiers: [{ name: "No onions", price: 0 }], notes: "was cold" }],
+    money: free,
+    payment: { type: "remake", status: "paid" },
+    notes: "REMAKE of #75",
+    ...over,
+  });
+
+test("a remake prints as a remake: heading, items, do not collect, nothing charged", () => {
+  const r = parsePhoneOrder(remake());
+  assert.ok(r.ok, r.ok ? "" : `${r.code}: ${r.error}`);
+  if (!r.ok) return;
+  const c = phoneOrderToCanonical(r.order, { id: "r1", name: "Willie Mae's" }, { fingerprint: "f" });
+  assert.equal(c.source, "remake");
+  assert.equal(c.customerTotal, 0);
+  assert.equal(c.paymentType, "REMAKE - DO NOT COLLECT");
+  assert.match(c.paymentType!, TENDER_LINE_RE);
+  assert.equal(moneyVariance(c), 0);
+  const text = toPlainText(buildTicket({ source: c.source, order_number: c.orderNumber, order_type: c.orderType, received_at: "2026-12-27T18:00:00Z", customer_name: c.customerName, items: c.items, customer_total: 0, payment_type: c.paymentType, notes: c.notes } as any));
+  assert.match(text, /REMAKE - NO CHARGE/);
+  assert.match(text, /  2   CHICKEN BOWL/);
+  assert.match(text, /REMAKE - DO NOT COLLECT/);
+});
+
+test("a remake with any money on it is refused, and only a remake may use the remake tender", () => {
+  bad({ ...remake({ money: { ...free, tip: 3, total: 3 } }) }, "remake_not_free");
+  bad({ ...remake({ items: [{ name: "Bowl", price: 9, qty: 1, modifiers: [] }] }) }, "remake_not_free");
+  bad({ ...remake({ payment: { type: "card", status: "paid" } }) }, "invalid_payment");
+  bad({ payment: { type: "remake", status: "paid" } }, "invalid_payment");
+});
+
+test("a remake is not a sale: payouts, customers, history, score, sales and the POS leave it out", () => {
+  assert.equal(countsAsSale({ source: "remake" }), false);
+  assert.equal(countsAsSale({ source: "phone" }), true);
+  assert.equal(countsForHistory({ status: "completed", source: "remake" } as any), false);
+  assert.equal(countsForScore({ status: "completed", source: "remake" } as any), false);
+  assert.equal(shouldPushToPos({ source: "remake" }, { status: "connected", skip_zuppler_orders: false }).push, false);
+  for (const f of ["app/api/crm/accounting/orders/route.ts", "app/api/crm/customers/orders/route.ts", "lib/volume-baseline.ts"]) {
+    assert.ok(src(f).includes('.neq("source", "remake")'), f);
+  }
+  // But the kitchen and dispatch do see it, are alarmed when nobody accepts it, and the CRM can cancel it.
+  assert.ok(!src("app/api/crm/orders/route.ts").includes('.neq("source", "remake")'));
+  assert.ok(!src("lib/health.ts").includes('"remake"'));
+  assert.equal(cancelRefusal({ status: "new", source: "remake" }), null);
+  assert.equal(emailSkipReason({ email_crm_orders_only: true }, { source: "remake" }), null);
+});
+
+test("migration 084 admits 'remake'", () => {
+  assert.match(src("db/migrations/084_remake_source.sql"), /'doordash', 'remake'\)\)/);
+  assert.ok(src("lib/expected-migrations.ts").includes('"084_remake_source.sql"'));
 });
 
 console.log(`\n${passed} passed${process.exitCode ? ", with failures" : ""}`);

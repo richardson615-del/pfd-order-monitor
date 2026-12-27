@@ -28,6 +28,7 @@ import { displayOrderNo } from "./order-label";
 import type { Order, OrderItem } from "./types";
 import { countsForHistory } from "./history";
 import { dayLabel, localDayKey, timeLabel } from "./local-day";
+import { countsAsSale } from "./order-source";
 
 /** The longest range one request may ask for. A year covers any tax question. */
 export const SALES_MAX_DAYS = 366;
@@ -186,6 +187,8 @@ export function channelLabel(source: Order["source"] | null | undefined): string
       return "Uber Eats";
     case "doordash":
       return "DoorDash";
+    case "remake":
+      return "Remake";
     default:
       return "Other";
   }
@@ -344,7 +347,7 @@ export function salesReport(
 
   const sorted = [...orders].sort((a, b) => (a.received_at < b.received_at ? 1 : a.received_at > b.received_at ? -1 : 0));
   for (const o of sorted) {
-    if (o.source === "test") continue;
+    if (!countsAsSale(o)) continue;
     const key = localDayKey(o.received_at, timezone);
     if (!inRange.has(key)) continue;
     const paid = toCents(o.customer_total);
@@ -497,7 +500,7 @@ export const SALES_CSV_HEADER = [
 export function salesCsv(orders: SalesOrder[], range: SalesRange, timezone: string | null | undefined): string {
   const inRange = new Set(rangeDayKeys(range));
   const rows = [...orders]
-    .filter((o) => o.source !== "test" && inRange.has(localDayKey(o.received_at, timezone)))
+    .filter((o) => countsAsSale(o) && inRange.has(localDayKey(o.received_at, timezone)))
     .sort((a, b) => (a.received_at < b.received_at ? -1 : a.received_at > b.received_at ? 1 : 0))
     .map((o) =>
       [

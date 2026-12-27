@@ -11,6 +11,7 @@
  */
 import { Order } from "./types";
 import { dayLabel, localDayKey, recentDayKeys } from "./local-day";
+import { countsAsSale } from "./order-source";
 
 export const HISTORY_DAYS = 7;
 
@@ -52,7 +53,7 @@ export interface HistoryDay {
  * the tile.
  */
 export const countsForHistory = (o: Pick<HistoryOrder, "status" | "source">): boolean =>
-  o.status !== "cancelled" && o.source !== "test";
+  o.status !== "cancelled" && countsAsSale(o);
 
 /**
  * The last seven days (oldest first, ending today), each with its orders

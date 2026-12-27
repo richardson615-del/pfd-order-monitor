@@ -1034,6 +1034,14 @@ table.admin-table th, table.admin-table td {
   color: var(--text-dim);
 }
 
+/* CRM Ticket #5145: food to make again, free. It IS to be cooked, so it is not muted like a test. */
+.card-remake {
+  display: block;
+  margin: 6px 0 0;
+  font-weight: 700;
+  color: var(--text);
+}
+
 .card-flag {
   display: inline-block;
   font-weight: 600;

@@ -3,7 +3,7 @@
  *
  * The other suites each pin one file. This one walks the FLOW the brief
  * describes (docs/briefs/2026-09-16-kiosk-first-run-and-orders.md) in the
- * order a tablet on a wall at Willie Mae's would meet it: the shell hands
+ * order a tablet on a restaurant's wall would meet it: the shell hands
  * over a device reference, the bridge decides bound / unbound / throttled,
  * the office assigns it (or links it by code), the Ready screen passes,
  * orders arrive and chime, the lists sort themselves through the evening,
@@ -56,7 +56,7 @@ function test(name: string, fn: () => void) {
 
 const TZ = "America/Chicago";
 const RESTAURANT = "22222222-2222-4222-8222-222222222222";
-const SERIAL = "R8YL42BJPSB";
+const SERIAL = "R00TESTTAB0";
 const H = 3_600_000;
 const M = 60_000;
 /** Wednesday 2026-09-16, 4:00 PM in Chicago (CDT, UTC-5). */

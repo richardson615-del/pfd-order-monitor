@@ -39,6 +39,14 @@ const nextConfig = {
   async headers() {
     return [
       {
+        // Every route, pages and API alike. No CSP or frame headers on purpose.
+        source: "/:path*",
+        headers: [
+          { key: "X-Content-Type-Options", value: "nosniff" },
+          { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
+        ],
+      },
+      {
         // The new-order clip (I4): fetched once per tablet boot and never
         // changes at a given path - a new recording gets a new filename.
         source: "/sounds/:path*",

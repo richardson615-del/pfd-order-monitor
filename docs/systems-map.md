@@ -99,7 +99,7 @@ Each repo has `docs/briefs/QUEUE.md`. When Nick says **"Work the queue"** in a t
 Later briefs supersede earlier ones where they conflict; the newest date wins. When you finish a package, note it as done at the top of that brief and in QUEUE.md so the next session doesn't redo it.
 
 ## 7. Facts Nick has decided (don't re-ask)
-- Fleet: ~100 tablets at launch, 500+ restaurants within a year. MDM = **Hexnode** (portal `premium.uem.hexnode.com`, policy `Premium #1`). Tablets must be Play-certified Android; Amazon Fire is out. Trial unit: Samsung SM-X133 (Galaxy Tab A9), serial R8YL42BJPSB, at Willie Mae's.
+- Fleet: ~100 tablets at launch, 500+ restaurants within a year. MDM = **Hexnode** (portal `premium.uem.hexnode.com`, policy `Premium #1`). Tablets must be Play-certified Android; Amazon Fire is out. Trial unit: Samsung SM-X133 (Galaxy Tab A9).
 - A tablet is bound to its restaurant by **serial**: Hexnode App Configuration pushes `device_ref = %serialnumber%`; the CRM's Hexnode sync fills `tablets`; assigning the tablet to an account in the CRM is the only human step. No login screen at the store.
 - Hexnode policy must carry: Required App (Premium), App Configuration `device_ref=%serialnumber%`, App Permission "Send push notifications = Allow" (without it the alert gate loops).
 - Restaurants never download anything; updates are automatic (web) or Hexnode-pushed (shell).

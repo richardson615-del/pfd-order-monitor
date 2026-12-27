@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { SALES_COLUMNS, salesReceipt, type SalesOrder } from "@/lib/sales";
 import { salesCaller } from "@/lib/sales-server";
+import { countsAsSale } from "@/lib/order-source";
 
 export const dynamic = "force-dynamic";
 
@@ -24,7 +25,7 @@ export async function GET(_req: Request, { params }: { params: { id: string } })
     .maybeSingle();
   if (error) return NextResponse.json({ error: error.message }, { status: 500 });
   const order = data as unknown as SalesOrder | null;
-  if (!order || order.source === "test") return NextResponse.json({ error: "not found" }, { status: 404 });
+  if (!order || !countsAsSale(order)) return NextResponse.json({ error: "not found" }, { status: 404 });
 
   return NextResponse.json({ receipt: salesReceipt(order, caller.timezone) }, { headers: { "Cache-Control": "no-store" } });
 }

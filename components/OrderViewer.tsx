@@ -13,6 +13,7 @@ import { timeLabel } from "@/lib/local-day";
 import { useFreshBuildOnReturn } from "@/lib/use-fresh-build";
 import { useTicking } from "@/lib/use-ticking";
 import { displayOrderNo } from "@/lib/order-label";
+import { isRemakeOrder } from "@/lib/order-source";
 
 /**
  * The ticket, on the tablet.
@@ -239,6 +240,12 @@ export default function OrderViewer({
       {order.source === "test" && (
         <p className="ticket-test" role="status">
           Test order — do not make. Sent to check this tablet.
+        </p>
+      )}
+
+      {isRemakeOrder(order) && (
+        <p className="ticket-test" role="status">
+          Remake — make it again, no charge.
         </p>
       )}
 

@@ -13,6 +13,7 @@
 import { displayOrderNo, orderSourceRef } from "./order-label";
 import { cateringText } from "./catering-text";
 import { isAdvanceOrder } from "./advance-order";
+import { isRemakeOrder } from "./order-source";
 
 export interface TicketLine {
   text: string;
@@ -33,7 +34,7 @@ export type TextScale = "normal" | "large";
  * "PAID - CARD ****1234", "CASH DUE $42.10" (phone orders, lib/phone-order.ts
  * tenderLine). Such a value prints as itself, bold, with no "Paid" label.
  */
-export const TENDER_LINE_RE = /^(PAID - |CASH DUE |CARD DUE |HOUSE ACCOUNT)/;
+export const TENDER_LINE_RE = /^(PAID - |CASH DUE |CARD DUE |HOUSE ACCOUNT|REMAKE - )/;
 
 export interface TicketOptions {
   /**
@@ -182,6 +183,8 @@ export function buildTicket(
   // what determines handling. The restaurant's own name used to sit here in
   // double height, which spent the best four lines on the one fact everyone
   // in the room already knows.
+  // A remake says so before anything else (CRM Ticket #5145).
+  if (isRemakeOrder(order)) lines.push(L("*** REMAKE - NO CHARGE ***", { align: "center", bold: true, size: "double-h" }));
   const type = (order.order_type || "order").toUpperCase();
   lines.push(L(`  ${type.split("").join(" ")}  `, {
     align: "center", size: "double-h", bold: true, reverse: true,

@@ -125,6 +125,7 @@ export function shouldPushToPos(
   if (!conn) return { push: false, reason: "no POS connection" };
   if (conn.status !== "connected") return { push: false, reason: `POS ${conn.status}` };
   if (order.source === "test") return { push: false, reason: "test orders stay off the POS" };
+  if (order.source === "remake") return { push: false, reason: "a remake is free and stays off the POS" };
   if (order.source === "zuppler" && conn.skip_zuppler_orders) return { push: false, reason: "Zuppler sends its own orders to this POS" };
   if (order.status === "cancelled") return { push: false, reason: "order cancelled" };
   return { push: true, reason: "ok" };

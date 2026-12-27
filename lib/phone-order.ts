@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import type { CanonicalOrderInput } from "./canonical";
 import { TENDER_LINE_RE } from "./ticket";
+import { REMAKE_TENDER_LINE } from "./order-source";
 
 /**
  * Phone orders taken in the CRM (Workstream O1, Nick 2026-09-18).
@@ -23,16 +24,18 @@ import { TENDER_LINE_RE } from "./ticket";
  */
 
 export const PHONE_ORDER_TYPES = ["delivery", "pickup"] as const;
-export const PHONE_PAYMENT_TYPES = ["cash", "card", "house", "marketplace"] as const;
+export const PHONE_PAYMENT_TYPES = ["cash", "card", "house", "marketplace", "remake"] as const;
 /**
  * Who the CRM is posting for. "phone" is an order a dispatcher took (O1).
  * "ubereats" (2026-10-25, migration 053) is an Uber Eats Marketplace order
  * the CRM received from Uber and relays to the kitchen. A marketplace order
  * is always paid ("marketplace" / "paid"): the customer paid Uber, and the
  * restaurant must never collect. "doordash" (2026-12-03, migration 077) is
- * the same for a DoorDash Marketplace order.
+ * the same for a DoorDash Marketplace order. "remake" (2026-12-27, migration
+ * 084) is food made again for free: payment "remake" / "paid" and every amount
+ * zero, so it can never be mistaken for a sale (lib/order-source.ts).
  */
-export const CRM_ORDER_SOURCES = ["phone", "ubereats", "doordash"] as const;
+export const CRM_ORDER_SOURCES = ["phone", "ubereats", "doordash", "remake"] as const;
 export type CrmOrderSource = (typeof CRM_ORDER_SOURCES)[number];
 export const MARKETPLACE_SOURCES: ReadonlySet<string> = new Set(["ubereats", "doordash"]);
 const MARKETPLACE_LABEL: Record<string, string> = { ubereats: "UBER EATS", doordash: "DOORDASH" };
@@ -177,7 +180,7 @@ export function parsePhoneOrder(body: unknown): PhoneOrderParse {
   }
   const b = body as Record<string, unknown>;
 
-  if (!CRM_ORDER_SOURCES.includes(b.source as CrmOrderSource)) return fail("invalid_source", "source must be 'phone', 'ubereats' or 'doordash'");
+  if (!CRM_ORDER_SOURCES.includes(b.source as CrmOrderSource)) return fail("invalid_source", "source must be 'phone', 'ubereats', 'doordash' or 'remake'");
   const source = b.source as CrmOrderSource;
   const marketplace = MARKETPLACE_SOURCES.has(source);
 
@@ -281,7 +284,7 @@ export function parsePhoneOrder(body: unknown): PhoneOrderParse {
   const p = b.payment;
   if (!p || typeof p !== "object" || Array.isArray(p)) return fail("payment_required", "payment is required");
   const pa = p as Record<string, unknown>;
-  if (!PHONE_PAYMENT_TYPES.includes(pa.type as PhonePaymentType)) return fail("invalid_payment", "payment.type must be 'cash', 'card', 'house' or 'marketplace'");
+  if (!PHONE_PAYMENT_TYPES.includes(pa.type as PhonePaymentType)) return fail("invalid_payment", "payment.type must be 'cash', 'card', 'house', 'marketplace' or 'remake'");
   if (!PHONE_PAYMENT_STATUSES.includes(pa.status as PhonePaymentStatus)) return fail("invalid_payment", "payment.status must be 'paid' or 'due'");
   // Marketplace and only marketplace, both ways: a phone order cannot be
   // marked "paid on Uber", and an Uber order cannot ask the kitchen to collect.
@@ -291,6 +294,16 @@ export function parsePhoneOrder(body: unknown): PhoneOrderParse {
   if (marketplace && pa.status !== "paid") return fail("invalid_payment", "a marketplace order is always payment.status 'paid'");
   if (marketplace && (pa.cards != null || pa.cash_due != null || pa.last4 != null)) {
     return fail("invalid_payment", "a marketplace order carries no card, last4 or cash_due");
+  }
+  // A remake and only a remake: free, on every line, whatever the caller sent.
+  if ((source === "remake") !== (pa.type === "remake")) {
+    return fail("invalid_payment", source === "remake" ? "a remake is sent with payment.type 'remake'" : "payment.type 'remake' is only for source 'remake'");
+  }
+  if (source === "remake") {
+    if (pa.status !== "paid" || pa.cards != null || pa.cash_due != null || pa.last4 != null) return fail("invalid_payment", "a remake is payment.status 'paid' with no card, last4 or cash_due");
+    if (Object.values(mm).some((n) => n !== 0) || items.some((it) => it.price !== 0 || it.modifiers.some((x) => x.price !== 0))) {
+      return fail("remake_not_free", "a remake is free: every price and every money field must be 0");
+    }
   }
   let last4: string | null = null;
   if (pa.last4 != null) {
@@ -399,6 +412,8 @@ export function tenderLine(payment: PhoneOrderPayment, total: number, source: Cr
     case "marketplace":
       // Always paid (the parser refuses anything else): the customer paid the marketplace.
       return `PAID - ${MARKETPLACE_LABEL[source] ?? "ONLINE"}`;
+    case "remake":
+      return REMAKE_TENDER_LINE;
   }
 }
 

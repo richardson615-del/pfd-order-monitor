@@ -88,6 +88,8 @@ export async function GET(req: NextRequest) {
       .gte("received_at", fromISO)
       .lte("received_at", toISO)
       .neq("source", "test")
+      // A remake is free food, not a sale (lib/order-source.ts).
+      .neq("source", "remake")
       .is("cancelled_at", null)
       .order("received_at", { ascending: true })
       .order("id", { ascending: true })

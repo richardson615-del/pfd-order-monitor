@@ -28,6 +28,7 @@
 import { localDayKey, recentDayKeys, dayLabel } from "./local-day";
 import { restaurantSaleCents } from "./sales";
 import type { Order } from "./types";
+import { countsAsSale } from "./order-source";
 
 export type ScoreOrder = Pick<Order, "received_at" | "accepted_at" | "status" | "source" | "customer_total"> & Partial<Pick<Order, "items_total" | "discount">>;
 
@@ -105,7 +106,7 @@ export interface Scoreboard {
 
 /** Same rule as Past week: cancelled and test orders are not business done. */
 export const countsForScore = (o: Pick<ScoreOrder, "status" | "source">): boolean =>
-  o.status !== "cancelled" && o.source !== "test";
+  o.status !== "cancelled" && countsAsSale(o);
 
 /** Seconds from arrival to Accept, or null when it was never accepted or the gap is not believable. */
 export function acceptSeconds(o: Pick<ScoreOrder, "received_at" | "accepted_at">): number | null {

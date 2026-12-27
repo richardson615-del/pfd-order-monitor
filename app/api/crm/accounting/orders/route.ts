@@ -129,6 +129,8 @@ export async function GET(req: NextRequest) {
       .lte("received_at", toISO)
       // Test prints are not revenue.
       .neq("source", "test")
+      // A remake is free food, not a sale (lib/order-source.ts).
+      .neq("source", "remake")
       // `id` is a REQUIRED secondary sort key, not cosmetic: `received_at`
       // alone is not unique (multiple orders can share the same timestamp),
       // and without a stable tiebreaker two orders on a page boundary could
